@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -42,6 +42,42 @@ describe("MCP OAuth 2.1 PKCE", () => {
     expect(auth.token_endpoint_auth_methods_supported).toEqual(["none"]);
     expect(resource.resource).toBe("https://lab.example.test/mcp");
     expect(resource.authorization_servers).toEqual(["https://lab.example.test"]);
+  });
+
+  it("accepts the exact pre-registered ChatGPT client when metadata fetch is unavailable", async () => {
+    const { validateClientMetadata } = await import("../lib/oauth");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network unavailable"));
+    try {
+      await expect(validateClientMetadata(
+        "https://chatgpt.com/oauth/client.json",
+        "https://chatgpt.com/connector_platform_oauth_redirect",
+      )).resolves.toEqual({
+        clientId: "https://chatgpt.com/oauth/client.json",
+        redirectUri: "https://chatgpt.com/connector_platform_oauth_redirect",
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("rejects a redirect absent from the ChatGPT client metadata", async () => {
+    const { validateClientMetadata } = await import("../lib/oauth");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      client_id: "https://chatgpt.com/oauth/client.json",
+      redirect_uris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+      token_endpoint_auth_methods_supported: ["none", "private_key_jwt"],
+      grant_types: ["authorization_code", "refresh_token"],
+    }), { status: 200 }));
+    try {
+      await expect(validateClientMetadata(
+        "https://chatgpt.com/oauth/client.json",
+        "https://chatgpt.com/connector/oauth/unexpected",
+      )).rejects.toThrow("invalid_redirect_uri");
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it("exchanges a one-time authorization code for access and refresh tokens", async () => {
