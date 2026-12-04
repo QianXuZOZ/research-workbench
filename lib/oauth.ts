@@ -6,6 +6,9 @@ import { nowIso } from "@/lib/utils";
 export const WORKBENCH_SCOPES = ["workbench.read", "workbench.write"] as const;
 export type WorkbenchScope = (typeof WORKBENCH_SCOPES)[number];
 
+const CHATGPT_STABLE_CLIENT_ID = "https://chatgpt.com/oauth/client.json";
+const CHATGPT_STABLE_REDIRECT_URI = "https://chatgpt.com/connector_platform_oauth_redirect";
+
 export type OAuthAuthorizationRequest = {
   responseType: "code";
   clientId: string;
@@ -100,7 +103,12 @@ function validateChatGptClientUrl(clientId: string) {
 
 export async function validateClientMetadata(clientId: string, redirectUri: string) {
   const url = validateChatGptClientUrl(clientId);
-  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(5000), headers: { accept: "application/json" } });
+  // The issuer-identified ChatGPT client is pre-registered with this exact redirect.
+  // It must remain usable when fetching its public metadata is temporarily slow.
+  if (clientId === CHATGPT_STABLE_CLIENT_ID && redirectUri === CHATGPT_STABLE_REDIRECT_URI) {
+    return { clientId, redirectUri };
+  }
+  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(15000), headers: { accept: "application/json" } });
   if (!response.ok) throw new Error("invalid_client");
   const data = await response.json() as Record<string, unknown>;
   if (data.client_id && String(data.client_id) !== clientId) throw new Error("invalid_client");
