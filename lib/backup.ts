@@ -1,13 +1,24 @@
+import AdmZip from "adm-zip";
 import archiver from "archiver";
 import fs from "node:fs";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { createHash } from "node:crypto";
 import { sqlite } from "@/lib/db";
+import { rebuildSearchIndex } from "@/lib/search";
+import { ServiceError, resolveSafePath } from "@/lib/utils";
 
 export const BACKUP_SCHEMA_VERSION = 3;
-export const backupTables = ["projects", "papers", "literature_items", "research_questions", "hypotheses", "experiments", "experiment_runs", "findings", "artifacts", "patents", "growth_items", "tasks", "promotion_cycles", "promotion_metrics", "promotion_evidence_links", "attachments", "tags", "record_tags", "research_links", "record_revisions", "activity_logs", "inbox_items", "weekly_reviews", "settings"] as const;
+export const backupTables = [
+  "projects", "papers", "literature_items", "research_questions", "hypotheses",
+  "experiments", "experiment_runs", "findings", "artifacts", "patents",
+  "growth_items", "tasks", "promotion_cycles", "promotion_metrics",
+  "promotion_evidence_links", "attachments", "tags", "record_tags",
+  "research_links", "record_revisions", "activity_logs", "inbox_items",
+  "weekly_reviews", "settings",
+] as const;
 
+const nonEmptyCheckTables = backupTables.filter((table) => table !== "settings");
 
 async function sha256File(filePath: string) {
   return await new Promise<string>((resolve, reject) => {
@@ -19,18 +30,14 @@ async function sha256File(filePath: string) {
   });
 }
 
-export async function createBackupFile(destination: string) {
-  fs.mkdirSync(path.dirname(destination), { recursive: true });
-  const archive = archiver("zip", { zlib: { level: 6 } });
-  const output = fs.createWriteStream(destination, { flags: "w" });
-  const done = new Promise<void>((resolve, reject) => {
-    output.on("close", resolve);
-    output.on("error", reject);
-    archive.on("error", reject);
-  });
-  archive.pipe(output);
+function readSnapshotTables() {
+  return sqlite.transaction(() =>
+    Object.fromEntries(backupTables.map((table) => [table, sqlite.prepare(`SELECT * FROM ${table}`).all()])),
+  )();
+}
 
-  const data = Object.fromEntries(backupTables.map((table) => [table, sqlite.prepare(`SELECT * FROM ${table}`).all()]));
+async function appendBackupEntries(archive: archiver.Archiver) {
+  const data = readSnapshotTables();
   const exportedAt = new Date().toISOString();
   const dataBuffer = Buffer.from(JSON.stringify({ schemaVersion: BACKUP_SCHEMA_VERSION, exportedAt, tables: data }, null, 2));
   const manifest: { schemaVersion: number; exportedAt: string; files: { path: string; sha256: string; size: number }[] } = {
@@ -43,14 +50,28 @@ export async function createBackupFile(destination: string) {
   const uploadDir = path.resolve(process.env.UPLOAD_DIR ?? path.join(process.cwd(), "data", "uploads"));
   const attachments = data.attachments as Record<string, unknown>[];
   for (const item of attachments) {
-    const filePath = path.join(uploadDir, String(item.storage_name));
-    if (!fs.existsSync(filePath)) continue;
+    const storageName = String(item.storage_name ?? "");
+    const filePath = resolveSafePath(uploadDir, storageName);
+    if (!filePath || !fs.existsSync(filePath)) continue;
     const stat = fs.statSync(filePath);
-    const name = `attachments/${item.storage_name}`;
+    const name = `attachments/${storageName}`;
     manifest.files.push({ path: name, sha256: await sha256File(filePath), size: stat.size });
     archive.file(filePath, { name });
   }
   archive.append(JSON.stringify(manifest, null, 2), { name: "manifest.json" });
+}
+
+export async function createBackupFile(destination: string) {
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  const archive = archiver("zip", { zlib: { level: 6 } });
+  const output = fs.createWriteStream(destination, { flags: "w" });
+  const done = new Promise<void>((resolve, reject) => {
+    output.on("close", resolve);
+    output.on("error", reject);
+    archive.on("error", reject);
+  });
+  archive.pipe(output);
+  await appendBackupEntries(archive);
   await archive.finalize();
   await done;
   return destination;
@@ -58,23 +79,113 @@ export async function createBackupFile(destination: string) {
 
 export async function createBackupBuffer() {
   const archive = archiver("zip", { zlib: { level: 6 } });
-  const output = new PassThrough(); const chunks: Buffer[] = [];
+  const output = new PassThrough();
+  const chunks: Buffer[] = [];
   output.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-  const done = new Promise<Buffer>((resolve, reject) => { output.on("end", () => resolve(Buffer.concat(chunks))); output.on("error", reject); archive.on("error", reject); });
+  const done = new Promise<Buffer>((resolve, reject) => {
+    output.on("end", () => resolve(Buffer.concat(chunks)));
+    output.on("error", reject);
+    archive.on("error", reject);
+  });
   archive.pipe(output);
-  const data = Object.fromEntries(backupTables.map((table) => [table, sqlite.prepare(`SELECT * FROM ${table}`).all()]));
-  const dataBuffer = Buffer.from(JSON.stringify({ schemaVersion: BACKUP_SCHEMA_VERSION, exportedAt: new Date().toISOString(), tables: data }, null, 2));
-  const manifest: { schemaVersion: number; exportedAt: string; files: { path: string; sha256: string; size: number }[] } = { schemaVersion: BACKUP_SCHEMA_VERSION, exportedAt: new Date().toISOString(), files: [{ path: "data.json", sha256: createHash("sha256").update(dataBuffer).digest("hex"), size: dataBuffer.length }] };
-  archive.append(dataBuffer, { name: "data.json" });
-  const uploadDir = path.resolve(process.env.UPLOAD_DIR ?? path.join(process.cwd(), "data", "uploads"));
-  const attachments = data.attachments as Record<string, unknown>[];
-  for (const item of attachments) {
-    const filePath = path.join(uploadDir, String(item.storage_name));
-    if (!fs.existsSync(filePath)) continue;
-    const buffer = fs.readFileSync(filePath); const name = `attachments/${item.storage_name}`;
-    manifest.files.push({ path: name, sha256: createHash("sha256").update(buffer).digest("hex"), size: buffer.length }); archive.append(buffer, { name });
-  }
-  archive.append(JSON.stringify(manifest, null, 2), { name: "manifest.json" });
+  await appendBackupEntries(archive);
   await archive.finalize();
   return done;
+}
+
+export function restoreBackupFromZip(zipBuffer: Buffer) {
+  const existingCount = nonEmptyCheckTables.reduce(
+    (sum, table) => sum + Number((sqlite.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count),
+    0,
+  );
+  if (existingCount > 0) {
+    throw new ServiceError("恢复仅允许在空白实例中进行。请先使用新的数据目录启动应用。", 409, "INSTANCE_NOT_EMPTY");
+  }
+
+  let zip: AdmZip;
+  try {
+    zip = new AdmZip(zipBuffer);
+  } catch {
+    throw new ServiceError("无法读取备份文件", 400, "INVALID_BACKUP");
+  }
+
+  const dataEntry = zip.getEntry("data.json");
+  const manifestEntry = zip.getEntry("manifest.json");
+  if (!dataEntry || !manifestEntry) {
+    throw new ServiceError("备份缺少数据或校验清单", 400, "INVALID_BACKUP");
+  }
+
+  let payload: { schemaVersion: number; tables: Record<string, Record<string, unknown>[]> };
+  let manifest: { schemaVersion: number; files: { path: string; sha256: string }[] };
+  try {
+    payload = JSON.parse(dataEntry.getData().toString("utf8"));
+    manifest = JSON.parse(manifestEntry.getData().toString("utf8"));
+  } catch {
+    throw new ServiceError("备份数据格式无效", 400, "INVALID_BACKUP");
+  }
+
+  if (![1, 2, BACKUP_SCHEMA_VERSION].includes(payload.schemaVersion) || ![1, 2, BACKUP_SCHEMA_VERSION].includes(manifest.schemaVersion)) {
+    throw new ServiceError("备份版本与当前程序不兼容", 409, "BACKUP_VERSION_MISMATCH");
+  }
+  if (!Array.isArray(manifest.files) || !manifest.files.some((item) => item.path === "data.json")) {
+    throw new ServiceError("校验清单缺少 data.json 条目", 400, "INVALID_BACKUP");
+  }
+
+  for (const item of manifest.files) {
+    if (item.path !== "data.json" && !/^attachments\/[^/\\]+$/.test(item.path)) {
+      throw new ServiceError("备份包含不安全路径", 400, "INVALID_BACKUP");
+    }
+    if (item.path.includes("..") || path.isAbsolute(item.path)) {
+      throw new ServiceError("备份包含不安全路径", 400, "INVALID_BACKUP");
+    }
+    const entry = zip.getEntry(item.path);
+    if (!entry) throw new ServiceError(`备份缺少 ${item.path}`, 400, "INVALID_BACKUP");
+    const actual = createHash("sha256").update(entry.getData()).digest("hex");
+    if (actual !== item.sha256) throw new ServiceError(`文件校验失败：${item.path}`, 400, "BACKUP_CHECKSUM_FAILED");
+  }
+
+  const uploadDir = path.resolve(process.env.UPLOAD_DIR ?? path.join(process.cwd(), "data", "uploads"));
+  fs.mkdirSync(uploadDir, { recursive: true });
+  const stagingDir = path.join(uploadDir, `.restore-${crypto.randomUUID()}`);
+  const attachmentFiles = manifest.files.filter((item) => item.path.startsWith("attachments/"));
+
+  try {
+    if (attachmentFiles.length > 0) {
+      fs.mkdirSync(stagingDir, { recursive: true });
+      for (const item of attachmentFiles) {
+        const name = path.basename(item.path);
+        const finalPath = resolveSafePath(uploadDir, name);
+        if (!finalPath) throw new ServiceError(`附件文件名无效：${name}`, 400, "INVALID_BACKUP");
+        if (fs.existsSync(finalPath)) throw new ServiceError(`目标附件已存在：${name}`, 409, "RESTORE_CONFLICT");
+        fs.writeFileSync(path.join(stagingDir, name), zip.getEntry(item.path)!.getData(), { flag: "wx" });
+      }
+    }
+
+    sqlite.transaction(() => {
+      for (const table of backupTables) {
+        const rows = payload.tables?.[table] ?? [];
+        const allowed = (sqlite.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((column) => column.name);
+        const verb = table === "settings" ? "INSERT OR REPLACE" : "INSERT";
+        for (const row of rows) {
+          const entries = Object.entries(row).filter(([key]) => allowed.includes(key));
+          if (!entries.length) continue;
+          sqlite.prepare(`${verb} INTO ${table} (${entries.map(([key]) => key).join(",")}) VALUES (${entries.map(() => "?").join(",")})`)
+            .run(...entries.map(([, value]) => value));
+        }
+      }
+      rebuildSearchIndex();
+    })();
+
+    for (const item of attachmentFiles) {
+      const name = path.basename(item.path);
+      const finalPath = resolveSafePath(uploadDir, name)!;
+      fs.renameSync(path.join(stagingDir, name), finalPath);
+    }
+    return { ok: true, restoredTables: backupTables.length };
+  } catch (error) {
+    if (error instanceof ServiceError) throw error;
+    throw new ServiceError(`恢复失败：${error instanceof Error ? error.message : "未知错误"}`, 400, "RESTORE_FAILED");
+  } finally {
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+  }
 }

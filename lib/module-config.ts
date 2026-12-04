@@ -93,4 +93,37 @@ export const modules: Record<string, ModuleConfig> = {
   },
 };
 
-export const statusLabel = Object.fromEntries(Object.values(modules).flatMap((module) => module.statusOptions));
+export function getStatusLabel(type: string, status?: string | null): string {
+  if (!status) return "记录";
+  const matched = modules[type]?.statusOptions.find(([value]) => value === status)?.[1];
+  return matched ?? status;
+}
+
+export const moduleLabels: Record<string, string> = {
+  ...Object.fromEntries(Object.values(modules).map((module) => [module.type, module.singular])),
+  tasks: "任务",
+  inbox: "收集箱",
+  reviews: "周复盘",
+};
+
+export const taskStatusLabel: Record<string, string> = {
+  todo: "待开始",
+  doing: "进行中",
+  blocked: "受阻",
+  done: "已完成",
+};
+
+export const taskPriorityLabel: Record<string, string> = {
+  low: "低",
+  medium: "中",
+  high: "高",
+  urgent: "紧急",
+};
+
+export const promotionSourceLabels: Record<string, string> = {
+  manual: "手工记录",
+  projects: "项目管理",
+  papers: "论文成果",
+  patents: "专利管理",
+  growth: "个人成长",
+};

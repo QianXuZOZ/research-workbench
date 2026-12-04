@@ -1,15 +1,18 @@
 import { sqlite } from "@/lib/db";
-import { fromDatabase, isRecordType, recordTables, type RecordType } from "@/lib/records";
-import { listRevisions } from "@/lib/revisions";
+import { fromDatabase, parentRelationColumns, recordTables, type RecordType } from "@/lib/records";
+import { listRevisions, type RevisionItem } from "@/lib/revisions";
+import { resolveEntityTitle } from "@/lib/services/links";
+import { escapeLike } from "@/lib/utils";
 
 export type RecordItem = Record<string, unknown> & { id: string; title: string };
 
 export type RecordDetailData = {
   item: Record<string, unknown>;
   tasks: Record<string, unknown>[];
-  revisions: { id: string; actor: string; snapshot: string; createdAt: string }[];
+  revisions: RevisionItem[];
   attachments: { id: string; originalName: string; mimeType: string; size: number; label: string | null; createdAt: string }[];
   links: Record<string, unknown>[];
+  parentSummaries: Record<string, { id: string; type: RecordType; title: string }>;
 };
 
 const relationFields: Partial<Record<RecordType, Record<string, RecordType>>> = {
@@ -44,74 +47,81 @@ function attachRelationTitles(type: RecordType, items: RecordItem[]) {
   });
 }
 
-export function listRecordItems(type: RecordType, options: { query?: string; status?: string; archived?: boolean; limit?: number } = {}) {
+export function listRecordPage(
+  type: RecordType,
+  options: { query?: string; status?: string; archived?: boolean; limit?: number; offset?: number } = {},
+) {
   const query = options.query?.trim() ?? "";
   const status = options.status?.trim() ?? "";
   const archived = options.archived ?? false;
-  const limit = Math.min(200, Math.max(1, options.limit ?? 100));
+  const limit = Math.min(200, Math.max(1, Math.trunc(options.limit ?? 100)));
+  const offset = Math.max(0, Math.trunc(options.offset ?? 0));
   const where: string[] = [archived ? "archived_at IS NOT NULL" : "archived_at IS NULL"];
   const values: unknown[] = [];
 
   if (query) {
-    where.push("(title LIKE ? OR COALESCE(notes, '') LIKE ? OR COALESCE(keywords, '') LIKE ?)");
-    values.push(`%${query}%`, `%${query}%`, `%${query}%`);
+    const pattern = `%${escapeLike(query)}%`;
+    where.push("(title LIKE ? ESCAPE '\\' OR COALESCE(notes, '') LIKE ? ESCAPE '\\' OR COALESCE(keywords, '') LIKE ? ESCAPE '\\')");
+    values.push(pattern, pattern, pattern);
   }
   if (status && type !== "artifacts") {
     where.push("status = ?");
     values.push(status);
   }
-  values.push(limit);
 
-  const rows = sqlite.prepare(`SELECT * FROM ${recordTables[type]} WHERE ${where.join(" AND ")} ORDER BY updated_at DESC LIMIT ?`)
-    .all(...values) as Record<string, unknown>[];
+  const totalRow = sqlite.prepare(`SELECT COUNT(*) AS total FROM ${recordTables[type]} WHERE ${where.join(" AND ")}`).get(...values) as { total: number };
+  const rows = sqlite.prepare(`SELECT * FROM ${recordTables[type]} WHERE ${where.join(" AND ")} ORDER BY updated_at DESC LIMIT ? OFFSET ?`)
+    .all(...values, limit, offset) as Record<string, unknown>[];
 
-  return attachRelationTitles(type, rows.map((row) => fromDatabase(type, row) as RecordItem));
+  const items = attachRelationTitles(type, rows.map((row) => fromDatabase(type, row) as RecordItem));
+  return { items, count: items.length, total: Number(totalRow.total ?? 0), limit, offset };
 }
 
-function titleMapForLinks(rawLinks: Record<string, unknown>[], currentType: RecordType, currentId: string) {
-  const idsByType = new Map<RecordType, Set<string>>();
-
-  for (const link of rawLinks) {
-    const otherType = link.source_type === currentType && link.source_id === currentId ? String(link.target_type) : String(link.source_type);
-    const otherId = link.source_type === currentType && link.source_id === currentId ? String(link.target_id) : String(link.source_id);
-    if (!isRecordType(otherType)) continue;
-    if (!idsByType.has(otherType)) idsByType.set(otherType, new Set());
-    idsByType.get(otherType)!.add(otherId);
-  }
-
-  const titles = new Map<string, string>();
-  for (const [type, ids] of idsByType) {
-    const list = [...ids];
-    if (!list.length) continue;
-    const rows = sqlite.prepare(`SELECT id,title FROM ${recordTables[type]} WHERE id IN (${list.map(() => "?").join(",")})`)
-      .all(...list) as { id: string; title: string }[];
-    for (const row of rows) titles.set(`${type}:${row.id}`, row.title);
-  }
-  return titles;
+export function listRecordItems(type: RecordType, options: { query?: string; status?: string; archived?: boolean; limit?: number; offset?: number } = {}) {
+  return listRecordPage(type, options).items;
 }
 
 export function getRecordDetailData(type: RecordType, id: string): RecordDetailData | null {
   const row = sqlite.prepare(`SELECT * FROM ${recordTables[type]} WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
   if (!row) return null;
 
+  const item = fromDatabase(type, row);
   const tasks = sqlite.prepare("SELECT * FROM tasks WHERE entity_type = ? AND entity_id = ? AND archived_at IS NULL ORDER BY due_at IS NULL, due_at")
     .all(type, id) as Record<string, unknown>[];
   const attachments = sqlite.prepare("SELECT id, original_name AS originalName, mime_type AS mimeType, size, label, created_at AS createdAt FROM attachments WHERE entity_type = ? AND entity_id = ? ORDER BY created_at DESC")
     .all(type, id) as RecordDetailData["attachments"];
   const rawLinks = sqlite.prepare("SELECT * FROM research_links WHERE (source_type = ? AND source_id = ?) OR (target_type = ? AND target_id = ?) ORDER BY created_at DESC")
     .all(type, id, type, id) as Record<string, unknown>[];
-  const titles = titleMapForLinks(rawLinks, type, id);
+
   const links = rawLinks.map((link) => {
-    const otherType = link.source_type === type && link.source_id === id ? String(link.target_type) : String(link.source_type);
-    const otherId = link.source_type === type && link.source_id === id ? String(link.target_id) : String(link.source_id);
-    return { ...link, otherType, otherId, otherTitle: titles.get(`${otherType}:${otherId}`) ?? "记录已删除" };
+    const isSource = link.source_type === type && link.source_id === id;
+    const otherType = String(isSource ? link.target_type : link.source_type);
+    const otherId = String(isSource ? link.target_id : link.source_id);
+    const resolved = resolveEntityTitle(otherType, otherId);
+    return {
+      ...link,
+      otherType,
+      otherId,
+      otherTitle: resolved?.title ?? "记录已删除",
+      otherPath: resolved?.path ?? null,
+    };
   });
 
+  const parentSummaries: Record<string, { id: string; type: RecordType; title: string }> = {};
+  for (const relation of parentRelationColumns[type] ?? []) {
+    const parentId = item[relation.field];
+    if (typeof parentId === "string" && parentId) {
+      const resolved = resolveEntityTitle(relation.targetType, parentId);
+      if (resolved) parentSummaries[relation.field] = { id: parentId, type: relation.targetType, title: resolved.title };
+    }
+  }
+
   return {
-    item: fromDatabase(type, row),
+    item,
     tasks,
     attachments,
     links,
-    revisions: listRevisions(type, id, 20) as RecordDetailData["revisions"],
+    revisions: listRevisions(type, id, 20),
+    parentSummaries,
   };
 }

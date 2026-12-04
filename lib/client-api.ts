@@ -4,6 +4,19 @@ export function csrfToken() {
   return document.querySelector<HTMLElement>("[data-csrf]")?.dataset.csrf ?? "";
 }
 
+export function appTimeZone() {
+  if (typeof document === "undefined") return "Asia/Hong_Kong";
+  return document.querySelector<HTMLElement>("[data-timezone]")?.dataset.timezone ?? "Asia/Hong_Kong";
+}
+
+function safeFormat(date: Date, options: Intl.DateTimeFormatOptions, timeZone: string) {
+  try {
+    return new Intl.DateTimeFormat("zh-CN", { ...options, timeZone }).format(date);
+  } catch {
+    return new Intl.DateTimeFormat("zh-CN", { ...options, timeZone: "Asia/Hong_Kong" }).format(date);
+  }
+}
+
 export async function apiFetch<T = unknown>(input: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
@@ -20,10 +33,32 @@ export async function apiFetch<T = unknown>(input: string, init: RequestInit = {
 
 export function formatDate(value?: string | null, withTime = false) {
   if (!value) return "—";
-  const date = new Date(value.length === 10 ? `${value}T00:00:00` : value);
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (dateOnly) {
+    const date = new Date(Date.UTC(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]), 12, 0, 0));
+    return safeFormat(date, { year: "numeric", month: "short", day: "numeric" }, "UTC");
+  }
+  const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  const timeZone = typeof document === "undefined" ? "Asia/Hong_Kong" : document.querySelector<HTMLElement>("[data-timezone]")?.dataset.timezone ?? "Asia/Hong_Kong";
-  return new Intl.DateTimeFormat("zh-CN", { timeZone, year: "numeric", month: "short", day: "numeric", ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}) }).format(date);
+  return safeFormat(
+    date,
+    { year: "numeric", month: "short", day: "numeric", ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}) },
+    appTimeZone(),
+  );
+}
+
+export function todayInAppTimeZone(): string {
+  const tz = appTimeZone();
+  const format = (zone: string) => {
+    const parts = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+    const map = Object.fromEntries(parts.filter((part) => part.type !== "literal").map((part) => [part.type, part.value]));
+    return `${map.year}-${map.month}-${map.day}`;
+  };
+  try {
+    return format(tz);
+  } catch {
+    return format("Asia/Hong_Kong");
+  }
 }
 
 export function formatBytes(value: number) {

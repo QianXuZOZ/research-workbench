@@ -5,7 +5,8 @@ export type RecordType = (typeof recordTypes)[number];
 
 const optionalText = z.string().trim().max(5000).nullable().optional();
 const optionalDate = z.string().trim().max(40).nullable().optional();
-const optionalNumber = z.coerce.number().finite().nullable().optional();
+const optionalNumber = z.preprocess((value) => (value === "" ? null : value), z.coerce.number().finite().nullable().optional());
+const optionalYear = z.preprocess((value) => (value === "" ? null : value), z.coerce.number().int().min(1900).max(2200).nullable().optional());
 
 const base = {
   title: z.string().trim().min(1, "请输入标题").max(300),
@@ -37,7 +38,7 @@ export const recordSchemas = {
     venue: optionalText,
     venueType: z.enum(["journal", "conference", "preprint", "thesis"]).default("journal"),
     status: z.enum(["idea", "drafting", "submitted", "revision", "accepted", "published", "rejected"]).default("idea"),
-    year: z.coerce.number().int().min(1900).max(2200).nullable().optional(),
+    year: optionalYear,
     submittedAt: optionalDate,
     acceptedAt: optionalDate,
     publishedAt: optionalDate,
@@ -54,7 +55,7 @@ export const recordSchemas = {
     venue: optionalText,
     venueType: z.enum(["journal", "conference", "preprint", "book", "thesis", "other"]).default("journal"),
     status: z.enum(["unread", "reading", "read"]).default("unread"),
-    year: z.coerce.number().int().min(1900).max(2200).nullable().optional(),
+    year: optionalYear,
     doi: z.string().trim().max(300).nullable().optional(),
     url: z.string().trim().max(2000).nullable().optional(),
     abstract: optionalText,
@@ -199,3 +200,12 @@ export function fromDatabase(type: RecordType, value: Record<string, unknown>) {
 export function isRecordType(value: string): value is RecordType {
   return recordTypes.includes(value as RecordType);
 }
+
+export const parentRelationColumns: Partial<Record<RecordType, { field: string; targetType: RecordType }[]>> = {
+  questions: [{ field: "projectId", targetType: "projects" }],
+  hypotheses: [{ field: "projectId", targetType: "projects" }, { field: "questionId", targetType: "questions" }],
+  experiments: [{ field: "projectId", targetType: "projects" }, { field: "hypothesisId", targetType: "hypotheses" }],
+  runs: [{ field: "experimentId", targetType: "experiments" }],
+  findings: [{ field: "projectId", targetType: "projects" }, { field: "experimentId", targetType: "experiments" }, { field: "runId", targetType: "runs" }],
+  artifacts: [{ field: "projectId", targetType: "projects" }, { field: "experimentId", targetType: "experiments" }, { field: "runId", targetType: "runs" }],
+};

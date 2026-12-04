@@ -1,0 +1,93 @@
+import { afterAll, describe, expect, it } from "vitest";
+import AdmZip from "adm-zip";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "rw-restore-"));
+process.env.DATABASE_PATH = path.join(tempDir, "workbench.db");
+process.env.UPLOAD_DIR = path.join(tempDir, "uploads");
+process.env.EXPORT_DIR = path.join(tempDir, "exports");
+
+afterAll(async () => {
+  const { sqlite } = await import("@/lib/db");
+  sqlite.close();
+  fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+describe("backup export and staged atomic restore", () => {
+  it("exports and restores v3 backup (records, workflow_v1, settings, attachments) while keeping OAuth excluded", async () => {
+    const { sqlite } = await import("@/lib/db");
+    const { createRecord, archiveRecord } = await import("@/lib/services/records");
+    const { BACKUP_SCHEMA_VERSION, createBackupBuffer, restoreBackupFromZip } = await import("@/lib/backup");
+    const { searchIndexHits } = await import("@/lib/search");
+    const { searchWorkspace } = await import("@/lib/workspace-search");
+    const { saveAppSettings, getAllSettings } = await import("@/lib/app-settings");
+    const { saveWeeklyReview } = await import("@/lib/weekly-review");
+
+    expect(BACKUP_SCHEMA_VERSION).toBe(3);
+
+    fs.mkdirSync(process.env.UPLOAD_DIR!, { recursive: true });
+    saveAppSettings({ workbenchName: "备份工作台", displayName: "备份用户", institution: "电力院", researchDirection: "微电网", timezone: "Asia/Shanghai" });
+    const activeProj = createRecord("projects", { title: "有效恢复项目", status: "active" });
+    const archivedProj = createRecord("projects", { title: "已归档恢复项目", status: "completed" });
+    archiveRecord("projects", archivedProj.id as string, true);
+
+    const now = new Date().toISOString();
+    const inboxId = crypto.randomUUID();
+    sqlite.prepare("INSERT INTO inbox_items (id,title,body,kind,source_url,status,created_at,updated_at) VALUES (?,?,?,?,?,'inbox',?,?)")
+      .run(inboxId, "恢复验证待办想法", "备份内容说明", "note", null, now, now);
+    saveWeeklyReview({ periodStart: "2026-12-01", periodEnd: "2026-12-07", reflection: "周度复盘摘要", nextFocus: "推进论文定稿" }, "web");
+
+    const attId = crypto.randomUUID();
+    const storageName = `${attId}.pdf`;
+    const attBytes = Buffer.from("pdf-payload-restore-test");
+    fs.writeFileSync(path.join(process.env.UPLOAD_DIR!, storageName), attBytes);
+    sqlite.prepare("INSERT INTO attachments (id,entity_type,entity_id,original_name,storage_name,mime_type,size,sha256,created_at) VALUES (?,?,?,?,?,?,?,?,?)")
+      .run(attId, "projects", activeProj.id, "report.pdf", storageName, "application/pdf", attBytes.length, createHash("sha256").update(attBytes).digest("hex"), now);
+
+    const zipBuffer = await createBackupBuffer();
+    const exportedJson = JSON.parse(new AdmZip(zipBuffer).readAsText("data.json")) as { schemaVersion: number; tables: Record<string, unknown[]> };
+    expect(exportedJson.schemaVersion).toBe(3);
+    expect(exportedJson.tables.oauth_tokens).toBeUndefined();
+    expect(exportedJson.tables.oauth_authorization_codes).toBeUndefined();
+    expect(exportedJson.tables.inbox_items?.length).toBe(1);
+    expect(exportedJson.tables.weekly_reviews?.length).toBe(1);
+
+    // Reject restore into non-empty instance
+    expect(() => restoreBackupFromZip(zipBuffer)).toThrow(/空白实例/);
+
+    // Simulate fresh empty instance with pre-saved settings
+    sqlite.exec("DELETE FROM projects; DELETE FROM attachments; DELETE FROM activity_logs; DELETE FROM search_index; DELETE FROM inbox_items; DELETE FROM weekly_reviews;");
+    fs.rmSync(path.join(process.env.UPLOAD_DIR!, storageName), { force: true });
+    saveAppSettings({ workbenchName: "默认工作台", displayName: "新实例默认名称", institution: "", researchDirection: "电力系统", timezone: "UTC" });
+
+    const res = restoreBackupFromZip(zipBuffer);
+    expect(res.ok).toBe(true);
+    expect(getAllSettings().displayName).toBe("备份用户");
+    expect(getAllSettings().workbenchName).toBe("备份工作台");
+    expect(fs.readFileSync(path.join(process.env.UPLOAD_DIR!, storageName)).equals(attBytes)).toBe(true);
+    expect(searchIndexHits("有效恢复项目").length).toBe(1);
+    expect(searchIndexHits("已归档恢复项目")).toEqual([]);
+    expect(searchWorkspace("恢复验证待办想法").length).toBe(1);
+    expect(searchWorkspace("周度复盘摘要").length).toBe(1);
+  });
+
+  it("rejects tampered checksums and manifest missing data.json", async () => {
+    const { sqlite } = await import("@/lib/db");
+    const { restoreBackupFromZip } = await import("@/lib/backup");
+
+    sqlite.exec("DELETE FROM projects; DELETE FROM attachments; DELETE FROM activity_logs; DELETE FROM search_index; DELETE FROM inbox_items; DELETE FROM weekly_reviews;");
+
+    const badManifestZip = new AdmZip();
+    badManifestZip.addFile("data.json", Buffer.from(JSON.stringify({ schemaVersion: 3, tables: {} })));
+    badManifestZip.addFile("manifest.json", Buffer.from(JSON.stringify({ schemaVersion: 3, files: [] })));
+    expect(() => restoreBackupFromZip(badManifestZip.toBuffer())).toThrow(/data\.json/);
+
+    const badHashZip = new AdmZip();
+    badHashZip.addFile("data.json", Buffer.from(JSON.stringify({ schemaVersion: 3, tables: {} })));
+    badHashZip.addFile("manifest.json", Buffer.from(JSON.stringify({ schemaVersion: 3, files: [{ path: "data.json", sha256: "0".repeat(64) }] })));
+    expect(() => restoreBackupFromZip(badHashZip.toBuffer())).toThrow(/校验失败/);
+  });
+});

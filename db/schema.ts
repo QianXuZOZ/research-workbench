@@ -1,3 +1,5 @@
+// Schema definition for Drizzle Kit reference; runtime queries execute via better-sqlite3 in lib/db.ts.
+import { sql } from "drizzle-orm";
 import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 const audit = {
@@ -109,7 +111,10 @@ export const papers = sqliteTable("papers", {
   notes: text("notes"),
   bibtex: text("bibtex"),
   ...audit,
-}, (table) => [uniqueIndex("idx_papers_doi_unique").on(table.doi), index("idx_papers_status_year").on(table.status, table.year)]);
+}, (table) => [
+  uniqueIndex("idx_papers_doi_unique").on(table.doi).where(sql`${table.doi} IS NOT NULL AND ${table.doi} != ''`),
+  index("idx_papers_status_year").on(table.status, table.year),
+]);
 
 export const literatureItems = sqliteTable("literature_items", {
   id: text("id").primaryKey(),
@@ -127,7 +132,7 @@ export const literatureItems = sqliteTable("literature_items", {
   bibtex: text("bibtex"),
   ...audit,
 }, (table) => [
-  uniqueIndex("idx_literature_doi_unique").on(table.doi),
+  uniqueIndex("idx_literature_doi_unique").on(table.doi).where(sql`${table.doi} IS NOT NULL AND ${table.doi} != ''`),
   index("idx_literature_status_year").on(table.status, table.year),
 ]);
 
@@ -154,7 +159,7 @@ export const hypotheses = sqliteTable("hypotheses", {
   keywords: text("keywords"),
   notes: text("notes"),
   ...audit,
-}, (table) => [index("idx_hypotheses_project_status").on(table.projectId, table.status)]);
+}, (table) => [index("idx_hypotheses_project_status").on(table.projectId, table.status), index("idx_hypotheses_question").on(table.questionId)]);
 
 export const experiments = sqliteTable("experiments", {
   id: text("id").primaryKey(),
@@ -169,7 +174,7 @@ export const experiments = sqliteTable("experiments", {
   keywords: text("keywords"),
   notes: text("notes"),
   ...audit,
-}, (table) => [index("idx_experiments_project_status").on(table.projectId, table.status)]);
+}, (table) => [index("idx_experiments_project_status").on(table.projectId, table.status), index("idx_experiments_hypothesis").on(table.hypothesisId)]);
 
 export const experimentRuns = sqliteTable("experiment_runs", {
   id: text("id").primaryKey(),
@@ -198,7 +203,7 @@ export const findings = sqliteTable("findings", {
   keywords: text("keywords"),
   notes: text("notes"),
   ...audit,
-}, (table) => [index("idx_findings_project_status").on(table.projectId, table.status)]);
+}, (table) => [index("idx_findings_project_status").on(table.projectId, table.status), index("idx_findings_experiment").on(table.experimentId), index("idx_findings_run").on(table.runId)]);
 
 export const artifacts = sqliteTable("artifacts", {
   id: text("id").primaryKey(),
@@ -214,7 +219,7 @@ export const artifacts = sqliteTable("artifacts", {
   keywords: text("keywords"),
   notes: text("notes"),
   ...audit,
-}, (table) => [index("idx_artifacts_project_type").on(table.projectId, table.artifactType)]);
+}, (table) => [index("idx_artifacts_project_type").on(table.projectId, table.artifactType), index("idx_artifacts_experiment").on(table.experimentId), index("idx_artifacts_run").on(table.runId)]);
 
 export const patents = sqliteTable("patents", {
   id: text("id").primaryKey(),
@@ -234,7 +239,10 @@ export const patents = sqliteTable("patents", {
   keywords: text("keywords"),
   notes: text("notes"),
   ...audit,
-}, (table) => [uniqueIndex("idx_patents_application_unique").on(table.applicationNumber), index("idx_patents_status_due").on(table.status, table.feeDueAt)]);
+}, (table) => [
+  uniqueIndex("idx_patents_application_unique").on(table.applicationNumber).where(sql`${table.applicationNumber} IS NOT NULL AND ${table.applicationNumber} != ''`),
+  index("idx_patents_status_due").on(table.status, table.feeDueAt),
+]);
 
 export const growthItems = sqliteTable("growth_items", {
   id: text("id").primaryKey(),
@@ -331,7 +339,7 @@ export const researchLinks = sqliteTable("research_links", {
   targetId: text("target_id").notNull(),
   relation: text("relation").notNull().default("related"),
   createdAt: text("created_at").notNull(),
-}, (table) => [uniqueIndex("idx_research_links_unique").on(table.sourceType, table.sourceId, table.targetType, table.targetId, table.relation), index("idx_research_links_source").on(table.sourceType, table.sourceId)]);
+}, (table) => [uniqueIndex("idx_research_links_unique").on(table.sourceType, table.sourceId, table.targetType, table.targetId, table.relation), index("idx_research_links_source").on(table.sourceType, table.sourceId), index("idx_research_links_target").on(table.targetType, table.targetId)]);
 
 export const recordRevisions = sqliteTable("record_revisions", {
   id: text("id").primaryKey(),
@@ -349,7 +357,7 @@ export const promotionEvidenceLinks = sqliteTable("promotion_evidence_links", {
   entityId: text("entity_id").notNull(),
   note: text("note"),
   createdAt: text("created_at").notNull(),
-}, (table) => [uniqueIndex("idx_promotion_evidence_unique").on(table.metricId, table.entityType, table.entityId)]);
+}, (table) => [uniqueIndex("idx_promotion_evidence_unique").on(table.metricId, table.entityType, table.entityId), index("idx_promotion_evidence_metric").on(table.metricId), index("idx_promotion_evidence_entity").on(table.entityType, table.entityId)]);
 
 export const activityLogs = sqliteTable("activity_logs", {
   id: text("id").primaryKey(),
@@ -390,3 +398,9 @@ export const settings = sqliteTable("settings", {
   value: text("value").notNull(),
   updatedAt: text("updated_at").notNull(),
 });
+
+export const mcpConsumedTokens = sqliteTable("mcp_consumed_tokens", {
+  nonce: text("nonce").primaryKey(),
+  expiresAt: text("expires_at").notNull(),
+  consumedAt: text("consumed_at").notNull(),
+}, (table) => [index("idx_mcp_consumed_expires").on(table.expiresAt)]);

@@ -1,11 +1,11 @@
 import { sqlite } from "@/lib/db";
 import { calendarDateInTimeZone } from "@/lib/utils";
-import { getAppSettings } from "@/lib/app-settings";
+import { getAppTimeZone } from "@/lib/app-settings";
 
 type Row = Record<string, unknown>;
 
 function timezone() {
-  return getAppSettings(["timezone"]).timezone ?? process.env.APP_TIMEZONE ?? "Asia/Hong_Kong";
+  return getAppTimeZone();
 }
 
 function addDays(date: string, days: number) {

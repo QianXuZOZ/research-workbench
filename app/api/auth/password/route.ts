@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { changePassword } from "@/lib/auth";
+import { changePassword, clearSessionCookie } from "@/lib/auth";
 import { requireApiSession } from "@/lib/security";
 import { jsonError } from "@/lib/utils";
 
@@ -13,5 +13,6 @@ export async function POST(request: NextRequest) {
   if (!parsed.success) return jsonError(parsed.error.issues[0]?.message ?? "密码格式不正确", 400, "VALIDATION_ERROR");
   const changed = await changePassword(auth.session.id, parsed.data.currentPassword, parsed.data.nextPassword);
   if (!changed) return jsonError("当前密码不正确", 400, "INVALID_PASSWORD");
+  await clearSessionCookie();
   return Response.json({ ok: true, relogin: true });
 }

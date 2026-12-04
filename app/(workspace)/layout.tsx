@@ -4,7 +4,7 @@ import { getSession } from "@/lib/auth";
 import { sqlite } from "@/lib/db";
 import { AppShell } from "@/components/app-shell";
 import { normalizeThemeConfig } from "@/lib/theme-presets";
-import { DEFAULT_WORKBENCH_NAME, getAppSettings } from "@/lib/app-settings";
+import { DEFAULT_WORKBENCH_NAME, getAllSettings, getAppSettings } from "@/lib/app-settings";
 
 export const dynamic = "force-dynamic";
 
@@ -15,10 +15,10 @@ export function generateMetadata(): Metadata {
 
 export default async function WorkspaceLayout({ children }: { children: React.ReactNode }) {
   const session = await getSession(); if (!session) redirect("/login");
-  const settings = getAppSettings(["workbenchName","displayName","timezone","themePreset","themeMode","themeOverrides"]);
-  const workbenchName = settings.workbenchName?.trim() || DEFAULT_WORKBENCH_NAME;
-  const displayName = settings.displayName ?? "研究者";
-  const timeZone = settings.timezone ?? process.env.APP_TIMEZONE ?? "Asia/Hong_Kong";
+  const settings = getAllSettings();
+  const workbenchName = settings.workbenchName;
+  const displayName = settings.displayName || "研究者";
+  const timeZone = settings.timezone;
   let overrides = {}; try { overrides = JSON.parse(settings.themeOverrides ?? "{}"); } catch {}
   const initialTheme = normalizeThemeConfig({ preset: settings.themePreset as never, mode: settings.themeMode as never, overrides });
   const hasAvatar = Boolean(sqlite.prepare("SELECT 1 FROM attachments WHERE entity_type='profile' AND entity_id='avatar' LIMIT 1").get());

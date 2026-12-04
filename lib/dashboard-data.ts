@@ -1,5 +1,7 @@
+import { getAppTimeZone } from "@/lib/app-settings";
 import { sqlite } from "@/lib/db";
 import { getPromotionOverview } from "@/lib/promotion";
+import { resolveEntityTitle } from "@/lib/services/links";
 import { calendarDateInTimeZone } from "@/lib/utils";
 
 export type DashboardData = {
@@ -17,13 +19,7 @@ export type DashboardData = {
   promotion: null | { title: string; progress: number; requiredGaps: number; metrics: Record<string, unknown>[] };
 };
 
-function configuredTimezone() {
-  return (sqlite.prepare("SELECT value FROM settings WHERE key='timezone'").get() as { value: string } | undefined)?.value
-    ?? process.env.APP_TIMEZONE
-    ?? "Asia/Hong_Kong";
-}
-
-export function getDashboardData(timezone = configuredTimezone()): DashboardData {
+export function getDashboardData(timezone = getAppTimeZone()): DashboardData {
   const now = new Date();
   const today = calendarDateInTimeZone(now, timezone);
   const weekEnd = calendarDateInTimeZone(new Date(now.getTime() + 7 * 86400_000), timezone);
@@ -35,7 +31,13 @@ export function getDashboardData(timezone = configuredTimezone()): DashboardData
     SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) done,
     COUNT(*) total FROM tasks WHERE archived_at IS NULL`).get(today, today, weekEnd) as DashboardData["taskCounts"];
 
-  const upcoming = sqlite.prepare("SELECT * FROM tasks WHERE archived_at IS NULL AND status != 'done' AND due_at IS NOT NULL AND due_at <= ? ORDER BY due_at, CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END LIMIT 8").all(weekEnd) as Record<string, unknown>[];
+  const rawUpcoming = sqlite.prepare("SELECT * FROM tasks WHERE archived_at IS NULL AND status != 'done' AND due_at IS NOT NULL AND due_at <= ? ORDER BY due_at, CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END LIMIT 8").all(weekEnd) as Record<string, unknown>[];
+  const upcoming = rawUpcoming.map((row) => {
+    const entityType = row.entity_type ? String(row.entity_type) : null;
+    const entityId = row.entity_id ? String(row.entity_id) : null;
+    const resolved = entityType && entityId ? resolveEntityTitle(entityType, entityId) : null;
+    return { ...row, entityTitle: resolved?.title ?? null };
+  });
   const projectStats = sqlite.prepare("SELECT status, COUNT(*) count FROM projects WHERE archived_at IS NULL GROUP BY status").all() as DashboardData["projectStats"];
   const paperStats = sqlite.prepare("SELECT status, COUNT(*) count FROM papers WHERE archived_at IS NULL GROUP BY status").all() as DashboardData["paperStats"];
   const patentStats = sqlite.prepare("SELECT status, COUNT(*) count FROM patents WHERE archived_at IS NULL GROUP BY status").all() as DashboardData["patentStats"];
