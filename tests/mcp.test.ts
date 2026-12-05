@@ -60,5 +60,79 @@ describe("MCP bearer authentication", () => {
     });
     expect(await requiredScopeForMcpRequest(readRequest)).toBe("workbench.read");
     expect(await requiredScopeForMcpRequest(writeRequest)).toBe("workbench.write");
+
+    for (const toolName of [
+      "archive_record",
+      "delete_record",
+      "delete_task",
+      "delete_link",
+      "delete_inbox_item",
+      "delete_attachment",
+      "delete_weekly_review",
+      "bulk_delete_records",
+      "bulk_delete_tasks",
+    ]) {
+      const req = new Request("https://lab.example.test/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: toolName, arguments: {} } }),
+      });
+      expect(await requiredScopeForMcpRequest(req)).toBe("workbench.write");
+    }
+  });
+
+  it("keeps MCP tool annotations and writeTools scope mapping in sync", async () => {
+    const { InMemoryTransport } = await import("@modelcontextprotocol/server");
+    const { buildResearchMcpServer } = await import("../lib/mcp-server");
+    const server = buildResearchMcpServer();
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await clientTransport.start();
+
+    const listResponse = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("tools/list timeout")), 5000);
+      clientTransport.onmessage = (msg) => {
+        if ("id" in msg && msg.id === 1) {
+          void clientTransport.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+          void clientTransport.send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+        } else if ("id" in msg && msg.id === 2) {
+          clearTimeout(timer);
+          resolve(msg as unknown as Record<string, unknown>);
+        }
+      };
+      void clientTransport.send({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "vitest", version: "1.0.0" },
+        },
+      });
+    });
+
+    const tools = (listResponse.result as { tools: { name: string; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }[] }).tools;
+    expect(tools.length).toBeGreaterThan(20);
+
+    for (const tool of tools) {
+      const req = new Request("https://lab.example.test/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 99, method: "tools/call", params: { name: tool.name, arguments: {} } }),
+      });
+      const scope = await requiredScopeForMcpRequest(req);
+      if (tool.annotations?.readOnlyHint === true) {
+        expect(scope).toBe("workbench.read");
+      } else {
+        expect(scope).toBe("workbench.write");
+      }
+      if (tool.name.startsWith("delete_") || tool.name.startsWith("bulk_delete_")) {
+        expect(tool.annotations?.destructiveHint).toBe(true);
+        expect(tool.annotations?.readOnlyHint).toBe(false);
+      }
+    }
+
+    await server.close();
   });
 });

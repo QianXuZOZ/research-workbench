@@ -177,5 +177,34 @@ describe("MCP OAuth 2.1 PKCE", () => {
       expect(denied.response.status).toBe(401);
       expect(denied.response.headers.get("www-authenticate")).toContain("insufficient_scope");
     }
+
+    const { requiredScopeForMcpRequest } = await import("../lib/mcp-auth");
+    const deleteScope = await requiredScopeForMcpRequest(new Request("https://lab.example.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "delete_record", arguments: {} } }),
+    }));
+    expect(deleteScope).toBe("workbench.write");
+    expect(authorizeMcpRequest(oauthRequest, deleteScope).ok).toBe(false);
+
+    const writeVerifier = "w".repeat(64);
+    const writeAuthRequest = parseAuthorizationRequest(new URLSearchParams({
+      response_type: "code",
+      client_id: "https://chatgpt.com/oauth/client.json",
+      redirect_uri: "https://chatgpt.com/connector_platform_oauth_redirect",
+      code_challenge: challenge(writeVerifier),
+      code_challenge_method: "S256",
+      resource: "https://lab.example.test/mcp",
+      scope: "workbench.read workbench.write",
+    }));
+    const writeToken = exchangeAuthorizationCode({
+      code: createAuthorizationCode(adminId, writeAuthRequest),
+      clientId: writeAuthRequest.clientId,
+      redirectUri: writeAuthRequest.redirectUri,
+      codeVerifier: writeVerifier,
+      resource: writeAuthRequest.resource,
+    });
+    const writeOauthRequest = new Request("https://lab.example.test/mcp", { headers: { authorization: "Bearer " + writeToken.access_token } });
+    expect(authorizeMcpRequest(writeOauthRequest, deleteScope).ok).toBe(true);
   });
 });

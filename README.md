@@ -162,12 +162,12 @@ Static-token clients continue to send:
 Authorization: Bearer <MCP_ACCESS_TOKEN>
 ```
 
-MCP 3.0 exposes Research OS workflow tools while keeping the earlier record/task tools backward compatible:
+MCP 3.1 exposes Research OS workflow tools while keeping the earlier record/task tools backward compatible:
 
 **Read / context**
 - `search_workspace` — search records, tasks, Inbox items and weekly reviews.
 - `search_records` — backward-compatible alias of `search_workspace`.
-- `list_records` / `get_record` / `get_dashboard`
+- `list_records` (supports `archived` filter) / `get_record` / `get_dashboard`
 - `get_focus` — today's overdue/active work, next-seven-day tasks, Inbox and stale projects.
 - `list_tasks` / `list_inbox`
 - `get_weekly_review` — current weekly review summary and saved notes.
@@ -177,17 +177,22 @@ MCP 3.0 exposes Research OS workflow tools while keeping the earlier record/task
 - `capture_item` — quick capture to Inbox, task, Research Question, Finding or Literature.
 - `process_inbox_item` — organize an Inbox item into the formal workflow.
 - `save_weekly_review` — create/update the current or specified weekly review.
-- `create_record` / `update_record`
+- `create_record` / `update_record` / `archive_record`
 - `create_task` / `update_task`
 - `link_records`
 
+**Delete** (requires `workbench.write`; marked with `destructiveHint: true` for client confirmation and recorded as `MCP 删除...` in activity logs)
+- `delete_record` — permanently delete one research record and cascade-clean its child tasks, attachments, links, tags, revisions, and search index.
+- `delete_task` / `delete_link` / `delete_inbox_item` / `delete_attachment` / `delete_weekly_review`
+- `bulk_delete_records` / `bulk_delete_tasks` — atomically delete up to 100 records or tasks.
+
 **Bulk**
 
-- `bulk_create_records` / `bulk_update_records`
-- `bulk_create_tasks` / `bulk_update_tasks`
-- `preview_bulk_operation` / `execute_bulk_operation`
+- `bulk_create_records` / `bulk_update_records` / `bulk_delete_records`
+- `bulk_create_tasks` / `bulk_update_tasks` / `bulk_delete_tasks`
+- `preview_bulk_operation` / `execute_bulk_operation` (supports `create_records`, `update_records`, `delete_records`, `create_tasks`, `update_tasks`, `delete_tasks`)
 
-Delete, backup restore, password management, and other destructive operations are intentionally not exposed.
+Backup restore, password management, and system administration operations remain intentionally not exposed.
 
 ### Codex
 

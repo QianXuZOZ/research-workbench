@@ -95,16 +95,30 @@ export function updateTask(id: string, patch: Record<string, unknown>, actor: "u
   return enrichTaskRow(sqlite.prepare("SELECT * FROM tasks WHERE id = ?").get(id) as Record<string, unknown>);
 }
 
-export function deleteTask(id: string) {
+export function deleteTaskInTransaction(id: string, actor: "user" | "mcp" = "user") {
   const row = sqlite.prepare("SELECT title FROM tasks WHERE id = ?").get(id) as { title: string } | undefined;
   if (!row) throw new ServiceError("任务不存在", 404, "NOT_FOUND");
-  sqlite.transaction(() => {
-    sqlite.prepare("DELETE FROM tasks WHERE id = ?").run(id);
-    deleteSearchIndex("tasks", id);
-    sqlite.prepare("DELETE FROM record_revisions WHERE entity_type = 'tasks' AND entity_id = ?").run(id);
-    sqlite.prepare("DELETE FROM research_links WHERE (source_type = 'tasks' AND source_id = ?) OR (target_type = 'tasks' AND target_id = ?)").run(id, id);
-    sqlite.prepare("DELETE FROM promotion_evidence_links WHERE entity_type = 'tasks' AND entity_id = ?").run(id);
-    logActivity("delete", `删除任务：${row.title}`, "tasks", id);
-  })();
-  return { ok: true };
+  const prefix = actor === "mcp" ? "MCP " : "";
+  sqlite.prepare("DELETE FROM tasks WHERE id = ?").run(id);
+  deleteSearchIndex("tasks", id);
+  sqlite.prepare("DELETE FROM record_revisions WHERE entity_type = 'tasks' AND entity_id = ?").run(id);
+  sqlite.prepare("DELETE FROM research_links WHERE (source_type = 'tasks' AND source_id = ?) OR (target_type = 'tasks' AND target_id = ?)").run(id, id);
+  sqlite.prepare("DELETE FROM promotion_evidence_links WHERE entity_type = 'tasks' AND entity_id = ?").run(id);
+  logActivity("delete", `${prefix}删除任务：${row.title}`, "tasks", id);
+  return { id, title: row.title };
+}
+
+export function deleteTasksInTransaction(ids: string[], actor: "user" | "mcp" = "user") {
+  const uniqueIds = [...new Set(ids)];
+  return uniqueIds.map((id) => deleteTaskInTransaction(id, actor));
+}
+
+export function deleteTask(id: string, actor: "user" | "mcp" = "user") {
+  const res = sqlite.transaction(() => deleteTaskInTransaction(id, actor))();
+  return { ok: true, id: res.id, title: res.title };
+}
+
+export function deleteTasksBulk(ids: string[], actor: "user" | "mcp" = "user") {
+  const deleted = sqlite.transaction(() => deleteTasksInTransaction(ids, actor))();
+  return { ok: true, count: deleted.length, deleted };
 }

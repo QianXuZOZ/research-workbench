@@ -19,7 +19,7 @@ function toParams(raw: Record<string, string | string[] | undefined>) {
 
 function scopeLabel(scope: string) {
   if (scope === "workbench.read") return "读取项目、任务、科研记录、Inbox 与周复盘";
-  if (scope === "workbench.write") return "创建和修改研究记录、任务、Inbox 与周复盘";
+  if (scope === "workbench.write") return "创建、修改、归档和删除研究记录、任务、关联、附件、Inbox 与周复盘";
   if (scope === "offline_access") return "在连接期间刷新访问令牌，避免频繁重新登录";
   return scope;
 }

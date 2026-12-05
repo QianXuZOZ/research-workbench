@@ -2,9 +2,13 @@ import { secureCompare } from "@/lib/auth";
 import { oauthChallenge, validateOAuthAccessToken, type WorkbenchScope } from "@/lib/oauth";
 
 const writeTools = new Set([
-  "create_record","update_record","create_task","update_task",
-  "capture_item","process_inbox_item","save_weekly_review","link_records",
-  "bulk_create_records","bulk_update_records","bulk_create_tasks","bulk_update_tasks",
+  "create_record","update_record","archive_record","delete_record",
+  "create_task","update_task","delete_task",
+  "capture_item","process_inbox_item","delete_inbox_item",
+  "save_weekly_review","delete_weekly_review",
+  "link_records","delete_link","delete_attachment",
+  "bulk_create_records","bulk_update_records","bulk_delete_records",
+  "bulk_create_tasks","bulk_update_tasks","bulk_delete_tasks",
   "preview_bulk_operation","execute_bulk_operation",
 ]);
 

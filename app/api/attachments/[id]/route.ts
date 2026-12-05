@@ -2,10 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { NextRequest } from "next/server";
-import { logActivity } from "@/lib/activity";
 import { sqlite } from "@/lib/db";
 import { requireApiSession } from "@/lib/security";
-import { jsonError, resolveSafePath } from "@/lib/utils";
+import { deleteAttachment } from "@/lib/services/attachments";
+import { ServiceError, jsonError, resolveSafePath } from "@/lib/utils";
 
 const INLINE_SAFE_MIMES = new Set(["application/pdf", "image/png", "image/jpeg", "image/webp"]);
 
@@ -38,14 +38,10 @@ export async function DELETE(request: NextRequest, context: { params: Promise<{ 
   const auth = await requireApiSession(request);
   if ("response" in auth) return auth.response;
   const { id } = await context.params;
-  const row = sqlite.prepare("SELECT storage_name, original_name, entity_type, entity_id FROM attachments WHERE id = ?")
-    .get(id) as { storage_name: string; original_name: string; entity_type: string; entity_id: string } | undefined;
-  if (!row) return jsonError("附件不存在", 404, "NOT_FOUND");
-  const uploadDir = path.resolve(process.env.UPLOAD_DIR ?? path.join(process.cwd(), "data", "uploads"));
-  const filePath = resolveSafePath(uploadDir, row.storage_name);
-  if (!filePath) return jsonError("附件路径无效", 400, "INVALID_PATH");
-  sqlite.prepare("DELETE FROM attachments WHERE id = ?").run(id);
-  fs.rmSync(filePath, { force: true });
-  logActivity("delete", `删除附件：${row.original_name}`, row.entity_type, row.entity_id);
-  return Response.json({ ok: true });
+  try {
+    return Response.json(deleteAttachment(id, "user"));
+  } catch (error) {
+    if (error instanceof ServiceError) return jsonError(error.message, error.status, error.code, error.fields);
+    throw error;
+  }
 }

@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
+import { logActivity } from "@/lib/activity";
 import { authenticate, createSession } from "@/lib/auth";
 import { sqlite } from "@/lib/db";
 import { checkTrustedOrigin, loginAttemptKeys } from "@/lib/security";
@@ -42,6 +43,7 @@ export async function POST(request: NextRequest) {
       const emailBlocked = nextEmailCount >= EMAIL_THRESHOLD ? new Date(nowMs + Math.min(15, nextEmailCount - EMAIL_THRESHOLD + 1) * 60_000).toISOString() : null;
       upsert.run(emailKey, nextEmailCount, emailBlocked, now);
     })();
+    logActivity("login_failed", `登录失败尝试：${parsed.data.email}`, "auth");
     return jsonError("邮箱或密码不正确", 401, "INVALID_CREDENTIALS");
   }
 
@@ -49,5 +51,6 @@ export async function POST(request: NextRequest) {
     sqlite.prepare("DELETE FROM login_attempts WHERE key IN (?, ?)").run(ipEmailKey, emailKey);
   })();
   const csrfToken = await createSession(String(admin.id));
+  logActivity("login", `登录工作台：${String(admin.email)}`, "auth", String(admin.id));
   return Response.json({ user: { email: admin.email, mustChangePassword: Boolean(admin.must_change_password) }, csrfToken });
 }

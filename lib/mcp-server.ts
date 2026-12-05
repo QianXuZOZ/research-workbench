@@ -4,29 +4,41 @@ import { z } from "zod";
 import { getDashboardData } from "@/lib/dashboard-data";
 import { sqlite } from "@/lib/db";
 import { listInboxItems } from "@/lib/inbox-data";
-import { inboxTargetSchema, processInboxItem } from "@/lib/inbox-workflow";
+import { inboxTargetSchema, deleteInboxItem, processInboxItem } from "@/lib/inbox-workflow";
 import { createQuickCapture } from "@/lib/quick-capture";
 import { getRecordDetailData, listRecordPage } from "@/lib/record-data";
 import { recordTypes } from "@/lib/records";
 import { getResearchContext } from "@/lib/research-context";
-import { createLink } from "@/lib/services/links";
-import { createRecord, prepareRecordData, updateRecord } from "@/lib/services/records";
-import { createTask, updateTask } from "@/lib/services/tasks";
+import { deleteAttachment } from "@/lib/services/attachments";
+import { createLink, deleteLink } from "@/lib/services/links";
+import {
+  archiveRecord,
+  createRecord,
+  deleteRecord,
+  deleteRecordsBulk,
+  deleteRecordsInTransaction,
+  prepareRecordData,
+  removeAttachmentFiles,
+  updateRecord,
+} from "@/lib/services/records";
+import { createTask, deleteTask, deleteTasksBulk, deleteTasksInTransaction, updateTask } from "@/lib/services/tasks";
 import { listTaskItems } from "@/lib/task-data";
 import { taskSchema } from "@/lib/tasks";
 import { nowIso } from "@/lib/utils";
-import { saveWeeklyReview } from "@/lib/weekly-review";
+import { deleteWeeklyReview, saveWeeklyReview } from "@/lib/weekly-review";
 import { getFocusData, getWeeklyReviewData } from "@/lib/workflow-data";
 import { searchWorkspace } from "@/lib/workspace-search";
 
 const recordTypeSchema = z.enum(recordTypes);
 const taskStatusSchema = z.enum(["todo", "doing", "done", "blocked"]);
 const prioritySchema = z.enum(["low", "medium", "high", "urgent"]);
-const bulkOperationSchema = z.enum(["create_records", "update_records", "create_tasks", "update_tasks"]);
+const bulkOperationSchema = z.enum(["create_records", "update_records", "delete_records", "create_tasks", "update_tasks", "delete_tasks"]);
 const quickCaptureTypeSchema = z.enum(["inbox", "task", "question", "finding", "literature"]);
 const inboxStatusSchema = z.enum(["inbox", "processed"]);
 const readSecuritySchemes = [{ type: "oauth2" as const, scopes: ["workbench.read"] }];
 const writeSecuritySchemes = [{ type: "oauth2" as const, scopes: ["workbench.write"] }];
+const destructiveAnnotations = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
+const archiveAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const PREVIEW_TTL_MS = 15 * 60_000;
 
 function result(value: unknown) {
@@ -67,7 +79,7 @@ export function readPreviewToken(token: string) {
   return { operation: decoded.operation, payload: decoded.payload, nonce: decoded.nonce, exp: decoded.exp };
 }
 
-function executeBulk(operation: string, payload: Record<string, unknown>) {
+function executeBulk(operation: string, payload: Record<string, unknown>, cleanupFiles: string[]) {
   if (operation === "create_records") {
     const type = recordTypeSchema.parse(payload.type);
     const items = z.array(z.record(z.string(), z.unknown())).min(1).max(100).parse(payload.items);
@@ -79,6 +91,13 @@ function executeBulk(operation: string, payload: Record<string, unknown>) {
     const items = z.array(z.object({ id: z.string().uuid(), patch: z.record(z.string(), z.unknown()) })).min(1).max(100).parse(payload.items);
     return { items: items.map((item) => updateRecord(type, item.id, item.patch, "mcp")) };
   }
+  if (operation === "delete_records") {
+    const type = recordTypeSchema.parse(payload.type);
+    const items = z.array(z.object({ id: z.string().uuid() })).min(1).max(100).parse(payload.items);
+    const res = deleteRecordsInTransaction(type, items.map((item) => item.id), "mcp");
+    cleanupFiles.push(...res.deletedFiles);
+    return { type, count: res.deleted.length, deleted: res.deleted };
+  }
   if (operation === "create_tasks") {
     const items = z.array(taskSchema).min(1).max(100).parse(payload.items);
     return { items: items.map((item) => createTask(item, "mcp")) };
@@ -87,12 +106,18 @@ function executeBulk(operation: string, payload: Record<string, unknown>) {
     const items = z.array(z.object({ id: z.string().uuid(), patch: z.record(z.string(), z.unknown()) })).min(1).max(100).parse(payload.items);
     return { items: items.map((item) => updateTask(item.id, item.patch, "mcp")) };
   }
+  if (operation === "delete_tasks") {
+    const items = z.array(z.object({ id: z.string().uuid() })).min(1).max(100).parse(payload.items);
+    const deleted = deleteTasksInTransaction(items.map((item) => item.id), "mcp");
+    return { count: deleted.length, deleted };
+  }
   throw new Error("Unsupported bulk operation");
 }
 
 export function executePreviewedBulkOperation(previewToken: string) {
   const preview = readPreviewToken(previewToken);
-  return sqlite.transaction(() => {
+  const cleanupFiles: string[] = [];
+  const outcome = sqlite.transaction(() => {
     const now = nowIso();
     sqlite.prepare("DELETE FROM mcp_consumed_tokens WHERE expires_at <= ?").run(now);
     try {
@@ -104,12 +129,14 @@ export function executePreviewedBulkOperation(previewToken: string) {
       }
       throw error;
     }
-    return { operation: preview.operation, ...executeBulk(preview.operation, preview.payload) };
+    return { operation: preview.operation, ...executeBulk(preview.operation, preview.payload, cleanupFiles) };
   })();
+  removeAttachmentFiles(cleanupFiles);
+  return outcome;
 }
 
 export function buildResearchMcpServer() {
-  const server = new McpServer({ name: "research-workbench", version: "3.0.0" }, { capabilities: { tools: {} } });
+  const server = new McpServer({ name: "research-workbench", version: "3.1.0" }, { capabilities: { tools: {} } });
 
   server.registerTool("get_profile", {
     description: "Return the stable Research Workbench administrator profile represented by this authenticated connection.",
@@ -156,17 +183,18 @@ export function buildResearchMcpServer() {
   });
 
   server.registerTool("list_records", {
-    description: "List records of one research type with optional status and text filters.",
+    description: "List records of one research type with optional status, archived, and text filters.",
     inputSchema: {
       type: recordTypeSchema,
       status: z.string().optional(),
       query: z.string().optional(),
+      archived: z.boolean().default(false),
       limit: z.number().int().min(1).max(200).default(100),
       offset: z.number().int().min(0).default(0),
     },
     annotations: { readOnlyHint: true },
     _meta: { securitySchemes: readSecuritySchemes },
-  }, async ({ type, status, query, limit, offset }) => result(listRecordPage(type, { status, query, limit, offset })));
+  }, async ({ type, status, query, archived, limit, offset }) => result(listRecordPage(type, { status, query, archived, limit, offset })));
 
   server.registerTool("get_record", {
     description: "Get one record with tasks, attachments metadata, links, and recent revisions.",
@@ -337,22 +365,27 @@ export function buildResearchMcpServer() {
   }, async ({ items }) => result({ items: sqlite.transaction(() => items.map((item) => updateTask(item.id, item.patch, "mcp")))() }));
 
   server.registerTool("preview_bulk_operation", {
-    description: "Validate a batch write and return a signed preview token. Use this before execute_bulk_operation for AI-assisted batch changes.",
+    description: "Validate a batch write or delete and return a signed preview token. Use this before execute_bulk_operation for AI-assisted batch changes.",
     inputSchema: { operation: bulkOperationSchema, type: recordTypeSchema.optional(), items: z.array(z.record(z.string(), z.unknown())).min(1).max(100) },
     _meta: { securitySchemes: writeSecuritySchemes },
   }, async ({ operation, type, items }) => {
     const payload: Record<string, unknown> = { items, ...(type ? { type } : {}) };
-    if ((operation === "create_records" || operation === "update_records") && !type) throw new Error("type is required for record operations");
+    if ((operation === "create_records" || operation === "update_records" || operation === "delete_records") && !type) {
+      throw new Error("type is required for record operations");
+    }
     if (operation === "create_records") items.forEach((item) => prepareRecordData(type!, item));
     if (operation === "update_records") z.array(z.object({ id: z.string().uuid(), patch: z.record(z.string(), z.unknown()) })).parse(items);
+    if (operation === "delete_records") z.array(z.object({ id: z.string().uuid() })).parse(items);
     if (operation === "create_tasks") z.array(taskSchema).parse(items);
     if (operation === "update_tasks") z.array(z.object({ id: z.string().uuid(), patch: z.record(z.string(), z.unknown()) })).parse(items);
+    if (operation === "delete_tasks") z.array(z.object({ id: z.string().uuid() })).parse(items);
     return result({ operation, count: items.length, preview: items.slice(0, 20), previewToken: makePreviewToken(operation, payload) });
   });
 
   server.registerTool("execute_bulk_operation", {
     description: "Execute a previously previewed signed batch operation.",
     inputSchema: { previewToken: z.string().min(20) },
+    annotations: destructiveAnnotations,
     _meta: { securitySchemes: writeSecuritySchemes },
   }, async ({ previewToken }) => result(executePreviewedBulkOperation(previewToken)));
 
@@ -367,6 +400,92 @@ export function buildResearchMcpServer() {
     },
     _meta: { securitySchemes: writeSecuritySchemes },
   }, async ({ sourceType, sourceId, targetType, targetId, relation }) => result(createLink({ sourceType, sourceId, targetType, targetId, relation })));
+
+  server.registerTool("archive_record", {
+    description: "Archive or restore one research record (non-destructive soft removal from active views and search index).",
+    inputSchema: {
+      type: recordTypeSchema,
+      id: z.string().uuid(),
+      archived: z.boolean().default(true),
+    },
+    annotations: archiveAnnotations,
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async ({ type, id, archived }) => result({ item: archiveRecord(type, id, archived, "mcp") }));
+
+  server.registerTool("delete_record", {
+    description: "Permanently delete one research record and cascade-clean its child tasks, attachments, links, tags, revisions, and search index.",
+    inputSchema: {
+      type: recordTypeSchema,
+      id: z.string().uuid(),
+    },
+    annotations: destructiveAnnotations,
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async ({ type, id }) => result(deleteRecord(type, id, "mcp")));
+
+  server.registerTool("delete_task", {
+    description: "Permanently delete one task or milestone along with its revisions, links, and search index.",
+    inputSchema: {
+      id: z.string().uuid(),
+    },
+    annotations: destructiveAnnotations,
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async ({ id }) => result(deleteTask(id, "mcp")));
+
+  server.registerTool("delete_link", {
+    description: "Delete one semantic link between records or tasks.",
+    inputSchema: {
+      id: z.string().uuid(),
+    },
+    annotations: destructiveAnnotations,
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async ({ id }) => result(deleteLink(id, "mcp")));
+
+  server.registerTool("delete_inbox_item", {
+    description: "Permanently delete one Inbox item.",
+    inputSchema: {
+      id: z.string().uuid(),
+    },
+    annotations: destructiveAnnotations,
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async ({ id }) => result(deleteInboxItem(id, "mcp")));
+
+  server.registerTool("delete_attachment", {
+    description: "Permanently delete one attachment metadata row and its stored file on disk.",
+    inputSchema: {
+      id: z.string().uuid(),
+    },
+    annotations: destructiveAnnotations,
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async ({ id }) => result(deleteAttachment(id, "mcp")));
+
+  server.registerTool("delete_weekly_review", {
+    description: "Permanently delete one weekly review by id or periodStart (YYYY-MM-DD).",
+    inputSchema: {
+      id: z.string().uuid().optional(),
+      periodStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    },
+    annotations: destructiveAnnotations,
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async ({ id, periodStart }) => result(deleteWeeklyReview({ id, periodStart }, "mcp")));
+
+  server.registerTool("bulk_delete_records", {
+    description: "Atomically and permanently delete up to 100 research records of one type.",
+    inputSchema: {
+      type: recordTypeSchema,
+      ids: z.array(z.string().uuid()).min(1).max(100),
+    },
+    annotations: destructiveAnnotations,
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async ({ type, ids }) => result(deleteRecordsBulk(type, ids, "mcp")));
+
+  server.registerTool("bulk_delete_tasks", {
+    description: "Atomically and permanently delete up to 100 tasks.",
+    inputSchema: {
+      ids: z.array(z.string().uuid()).min(1).max(100),
+    },
+    annotations: destructiveAnnotations,
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async ({ ids }) => result(deleteTasksBulk(ids, "mcp")));
 
   return server;
 }

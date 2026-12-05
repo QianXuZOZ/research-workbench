@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { sqlite } from "@/lib/db";
-import { nowIso } from "@/lib/utils";
+import { ServiceError, nowIso } from "@/lib/utils";
 import { createQuickCapture } from "@/lib/quick-capture";
 import { logActivity } from "@/lib/activity";
 
@@ -23,4 +23,15 @@ export function processInboxItem(id: string, targetType: InboxTarget, actor: "we
     .run(targetType, created.id, now, now, id);
   logActivity("update", `${actor === "mcp" ? "MCP " : ""}整理 Inbox：${String(item.title)} → ${targetType}`, "inbox", id);
   return { ok: true, inboxId: id, targetType: created.type, targetId: created.id };
+}
+
+export function deleteInboxItem(id: string, actor: "web" | "mcp" = "web") {
+  const row = sqlite.prepare("SELECT id, title FROM inbox_items WHERE id = ?").get(id) as { id: string; title: string } | undefined;
+  if (!row) throw new ServiceError("收集箱记录不存在", 404, "NOT_FOUND");
+  const prefix = actor === "mcp" ? "MCP " : "";
+  sqlite.transaction(() => {
+    sqlite.prepare("DELETE FROM inbox_items WHERE id = ?").run(id);
+    logActivity("delete", `${prefix}删除收集箱条目：${row.title}`, "inbox", id);
+  })();
+  return { ok: true, id: row.id, title: row.title };
 }

@@ -6,6 +6,7 @@ import { formatDate } from "@/lib/client-api";
 import type { DashboardData } from "@/lib/dashboard-data";
 import { getStatusLabel, moduleLabels, taskPriorityLabel } from "@/lib/module-config";
 import { PageHeader } from "@/components/page-header";
+import { TelemetryPanel } from "@/components/telemetry-panel";
 
 function Distribution({ title, type, items, href }: { title: string; type: "projects" | "papers" | "patents"; items: { status: string; count: number }[]; href: string }) {
   const total = items.reduce((sum, item) => sum + Number(item.count), 0);
@@ -119,6 +120,8 @@ export function DashboardView({ initialData: data }: { initialData: DashboardDat
           <Distribution title="专利" type="patents" items={data.patentStats} href="/patents" />
         </div>
       </section>
+
+      <TelemetryPanel telemetry={data.telemetry} />
 
       <div className="dashboard-lower">
         <section className="promotion-snapshot">

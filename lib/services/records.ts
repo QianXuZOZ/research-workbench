@@ -132,39 +132,66 @@ const childParentNullifiers: Partial<Record<RecordType, { table: string; column:
   ],
 };
 
-export function deleteRecord(type: RecordType, id: string) {
+export function removeAttachmentFiles(storageNames: string[]) {
+  if (!storageNames.length) return;
+  const uploadDir = path.resolve(process.env.UPLOAD_DIR ?? path.join(process.cwd(), "data", "uploads"));
+  for (const storageName of storageNames) {
+    const safePath = resolveSafePath(uploadDir, storageName);
+    if (safePath) fs.rmSync(safePath, { force: true });
+  }
+}
+
+export function deleteRecordInTransaction(type: RecordType, id: string, actor: "user" | "mcp" = "user") {
   const row = sqlite.prepare(`SELECT title FROM ${recordTables[type]} WHERE id = ?`).get(id) as { title: string } | undefined;
   if (!row) throw new ServiceError("记录不存在", 404, "NOT_FOUND");
   const files = sqlite.prepare("SELECT storage_name FROM attachments WHERE entity_type = ? AND entity_id = ?").all(type, id) as { storage_name: string }[];
   const childTasks = sqlite.prepare("SELECT id FROM tasks WHERE entity_type = ? AND entity_id = ?").all(type, id) as { id: string }[];
+  const prefix = actor === "mcp" ? "MCP " : "";
 
-  sqlite.transaction(() => {
-    for (const task of childTasks) {
-      deleteSearchIndex("tasks", task.id);
-      sqlite.prepare("DELETE FROM record_revisions WHERE entity_type = 'tasks' AND entity_id = ?").run(task.id);
-      sqlite.prepare("DELETE FROM research_links WHERE (source_type = 'tasks' AND source_id = ?) OR (target_type = 'tasks' AND target_id = ?)").run(task.id, task.id);
-      sqlite.prepare("DELETE FROM promotion_evidence_links WHERE entity_type = 'tasks' AND entity_id = ?").run(task.id);
-    }
-    sqlite.prepare("DELETE FROM tasks WHERE entity_type = ? AND entity_id = ?").run(type, id);
-    sqlite.prepare(`DELETE FROM ${recordTables[type]} WHERE id = ?`).run(id);
-    sqlite.prepare("DELETE FROM attachments WHERE entity_type = ? AND entity_id = ?").run(type, id);
-    sqlite.prepare("DELETE FROM research_links WHERE (source_type = ? AND source_id = ?) OR (target_type = ? AND target_id = ?)").run(type, id, type, id);
-    sqlite.prepare("DELETE FROM record_tags WHERE entity_type = ? AND entity_id = ?").run(type, id);
-    sqlite.prepare("DELETE FROM record_revisions WHERE entity_type = ? AND entity_id = ?").run(type, id);
-    sqlite.prepare("DELETE FROM promotion_evidence_links WHERE entity_type = ? AND entity_id = ?").run(type, id);
-    for (const child of childParentNullifiers[type] ?? []) {
-      sqlite.prepare(`UPDATE ${child.table} SET ${child.column} = NULL WHERE ${child.column} = ?`).run(id);
-    }
-    deleteSearchIndex(type, id);
-    logActivity("delete", `删除${recordLabels[type]}：${row.title}`, type, id);
-  })();
-
-  const uploadDir = path.resolve(process.env.UPLOAD_DIR ?? path.join(process.cwd(), "data", "uploads"));
-  for (const file of files) {
-    const safePath = resolveSafePath(uploadDir, file.storage_name);
-    if (safePath) fs.rmSync(safePath, { force: true });
+  for (const task of childTasks) {
+    deleteSearchIndex("tasks", task.id);
+    sqlite.prepare("DELETE FROM record_revisions WHERE entity_type = 'tasks' AND entity_id = ?").run(task.id);
+    sqlite.prepare("DELETE FROM research_links WHERE (source_type = 'tasks' AND source_id = ?) OR (target_type = 'tasks' AND target_id = ?)").run(task.id, task.id);
+    sqlite.prepare("DELETE FROM promotion_evidence_links WHERE entity_type = 'tasks' AND entity_id = ?").run(task.id);
   }
-  return { ok: true };
+  sqlite.prepare("DELETE FROM tasks WHERE entity_type = ? AND entity_id = ?").run(type, id);
+  sqlite.prepare(`DELETE FROM ${recordTables[type]} WHERE id = ?`).run(id);
+  sqlite.prepare("DELETE FROM attachments WHERE entity_type = ? AND entity_id = ?").run(type, id);
+  sqlite.prepare("DELETE FROM research_links WHERE (source_type = ? AND source_id = ?) OR (target_type = ? AND target_id = ?)").run(type, id, type, id);
+  sqlite.prepare("DELETE FROM record_tags WHERE entity_type = ? AND entity_id = ?").run(type, id);
+  sqlite.prepare("DELETE FROM record_revisions WHERE entity_type = ? AND entity_id = ?").run(type, id);
+  sqlite.prepare("DELETE FROM promotion_evidence_links WHERE entity_type = ? AND entity_id = ?").run(type, id);
+  for (const child of childParentNullifiers[type] ?? []) {
+    sqlite.prepare(`UPDATE ${child.table} SET ${child.column} = NULL WHERE ${child.column} = ?`).run(id);
+  }
+  deleteSearchIndex(type, id);
+  logActivity("delete", `${prefix}删除${recordLabels[type]}：${row.title}`, type, id);
+
+  return { id, title: row.title, deletedFiles: files.map((file) => file.storage_name) };
+}
+
+export function deleteRecordsInTransaction(type: RecordType, ids: string[], actor: "user" | "mcp" = "user") {
+  const uniqueIds = [...new Set(ids)];
+  const deleted: { id: string; title: string }[] = [];
+  const deletedFiles: string[] = [];
+  for (const id of uniqueIds) {
+    const res = deleteRecordInTransaction(type, id, actor);
+    deleted.push({ id: res.id, title: res.title });
+    deletedFiles.push(...res.deletedFiles);
+  }
+  return { deleted, deletedFiles };
+}
+
+export function deleteRecord(type: RecordType, id: string, actor: "user" | "mcp" = "user") {
+  const res = sqlite.transaction(() => deleteRecordInTransaction(type, id, actor))();
+  removeAttachmentFiles(res.deletedFiles);
+  return { ok: true, type, id: res.id, title: res.title };
+}
+
+export function deleteRecordsBulk(type: RecordType, ids: string[], actor: "user" | "mcp" = "user") {
+  const res = sqlite.transaction(() => deleteRecordsInTransaction(type, ids, actor))();
+  removeAttachmentFiles(res.deletedFiles);
+  return { ok: true, type, count: res.deleted.length, deleted: res.deleted };
 }
 
 export function isValidEntityType(type: string): boolean {

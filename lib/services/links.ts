@@ -1,3 +1,4 @@
+import { logActivity } from "@/lib/activity";
 import { sqlite } from "@/lib/db";
 import { isRecordType, recordTables } from "@/lib/records";
 import { ServiceError, nowIso } from "@/lib/utils";
@@ -45,10 +46,16 @@ export function createLink(input: { sourceType: string; sourceId: string; target
   return { id, sourceType: input.sourceType, sourceId: input.sourceId, targetType: input.targetType, targetId: input.targetId, relation };
 }
 
-export function deleteLink(id: string) {
-  const result = sqlite.prepare("DELETE FROM research_links WHERE id = ?").run(id);
-  if (result.changes === 0) {
+export function deleteLink(id: string, actor: "user" | "mcp" = "user") {
+  const row = sqlite.prepare("SELECT id, source_type, source_id, target_type, target_id, relation FROM research_links WHERE id = ?")
+    .get(id) as { id: string; source_type: string; source_id: string; target_type: string; target_id: string; relation: string } | undefined;
+  if (!row) {
     throw new ServiceError("关联不存在", 404, "NOT_FOUND");
   }
-  return { ok: true };
+  const prefix = actor === "mcp" ? "MCP " : "";
+  sqlite.transaction(() => {
+    sqlite.prepare("DELETE FROM research_links WHERE id = ?").run(id);
+    logActivity("delete", `${prefix}删除关联：${row.source_type} → ${row.target_type} (${row.relation})`, row.source_type, row.source_id);
+  })();
+  return { ok: true, id: row.id };
 }
