@@ -49,12 +49,12 @@ export function ThemeCenter({ value, onChange, onSave, saving }: { value: ThemeC
 
       <aside className="theme-live-preview" style={{background:palette.background,color:palette.text,borderColor:palette.border}}>
         <div className="theme-preview-sidebar" style={{background:palette.sidebar,color:palette.sidebarText}}><b>电研</b><i style={{background:palette.sidebarActive,color:palette.accent}}>总览</i><span>项目</span><span>科研</span><span>论文</span></div>
-        <div className="theme-preview-main"><small style={{color:palette.text3}}>主题实时预览</small><h3>科研工作总览</h3><p style={{color:palette.text2}}>关键文字、正文、次级信息和强调色会同时反映在这里。</p><div className="theme-preview-cards"><i style={{background:palette.surface,borderColor:palette.border}}/><i style={{background:palette.surface,borderColor:palette.border}}/><i style={{background:palette.accent}}/></div><button type="button" style={{background:palette.accent,color:previewMode==="dark"?"#111":"#fff"}}>新建记录</button></div>
+        <div className="theme-preview-main"><small style={{color:palette.text3}}>主题实时预览</small><h3>科研工作总览</h3><p style={{color:palette.text2}}>关键文字、正文、次级信息和强调色会同时反映在这里。</p><div className="theme-preview-cards"><i style={{background:palette.surface,borderColor:palette.border}}/><i style={{background:palette.surface,borderColor:palette.border}}/><i style={{background:palette.accent}}/></div><button type="button" style={{background:palette.primary,color:palette.primaryInk}}>新建记录</button></div>
       </aside>
     </div>
 
     <div className="theme-customize">
-      <div className="theme-section-title"><div><strong>自定义关键颜色</strong><span>修改后立即预览；“跟随主题”表示不覆盖当前预设</span></div><button type="button" className="button ghost" onClick={reset}><RotateCcw size={14}/>恢复 Codex 默认</button></div>
+      <div className="theme-section-title"><div><strong>自定义关键颜色</strong><span>修改后立即预览；“跟随主题”表示不覆盖当前预设</span></div><button type="button" className="button ghost" onClick={reset}><RotateCcw size={14}/>恢复默认主题</button></div>
       <div className="theme-color-grid">{themeOverrideKeys.map((key) => {
         const fallback = key==="accent"?palette.accent:key==="title"?palette.text:key==="body"?palette.text2:key==="muted"?palette.text3:key==="background"?palette.background:key==="surface"?palette.surface:key==="sidebar"?palette.sidebar:key==="sidebarText"?palette.sidebarText:palette.sidebarMuted;
         const value = config.overrides[key] ?? fallback;

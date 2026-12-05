@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { getSession } from "@/lib/auth";
 import { sqlite } from "@/lib/db";
 import { AppShell } from "@/components/app-shell";
-import { normalizeThemeConfig } from "@/lib/theme-presets";
+import { buildThemeStyleText, normalizeThemeConfig } from "@/lib/theme-presets";
 import { DEFAULT_WORKBENCH_NAME, getAllSettings, getAppSettings } from "@/lib/app-settings";
 
 export const dynamic = "force-dynamic";
@@ -22,5 +22,10 @@ export default async function WorkspaceLayout({ children }: { children: React.Re
   let overrides = {}; try { overrides = JSON.parse(settings.themeOverrides ?? "{}"); } catch {}
   const initialTheme = normalizeThemeConfig({ preset: settings.themePreset as never, mode: settings.themeMode as never, overrides });
   const hasAvatar = Boolean(sqlite.prepare("SELECT 1 FROM attachments WHERE entity_type='profile' AND entity_id='avatar' LIMIT 1").get());
-  return <AppShell workbenchName={workbenchName} email={session.email} displayName={displayName} avatarUrl={hasAvatar ? "/api/profile/avatar" : null} csrf={session.csrfToken} timeZone={timeZone} initialTheme={initialTheme}>{children}</AppShell>;
+  return (
+    <>
+      <style id="workbench-ssr-theme" dangerouslySetInnerHTML={{ __html: buildThemeStyleText(initialTheme) }} />
+      <AppShell workbenchName={workbenchName} email={session.email} displayName={displayName} avatarUrl={hasAvatar ? "/api/profile/avatar" : null} csrf={session.csrfToken} timeZone={timeZone} initialTheme={initialTheme}>{children}</AppShell>
+    </>
+  );
 }

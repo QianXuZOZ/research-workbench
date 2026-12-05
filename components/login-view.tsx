@@ -19,7 +19,6 @@ export function LoginView({ workbenchName, nextPath }: { workbenchName: string; 
       <section className="login-context" aria-label="产品介绍">
         <div className="brand-lockup"><span className="brand-mark"><Zap size={20} /></span><span>{workbenchName}</span></div>
         <div className="login-copy">
-          <p className="login-date">RESEARCH CONTROL · PRIVATE</p>
           <h1>把今天的行动，接入长期的科研轨迹。</h1>
           <p>项目、论文、专利、成长与晋升证据在同一条工作线上更新。你先看到风险，再看到数字。</p>
         </div>

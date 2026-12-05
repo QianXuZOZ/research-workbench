@@ -84,7 +84,10 @@ export function DashboardView({ initialData: data }: { initialData: DashboardDat
                   <div className="timeline-date"><strong>{formatDate(due)}</strong><span>{isOverdue ? "已逾期" : String(task.kind) === "milestone" ? "里程碑" : "任务"}</span></div>
                   <div className="timeline-content">
                     <strong>{String(task.title)}</strong>
-                    <span>{scopeLabel} · {taskPriorityLabel[priority] ?? priority}优先级</span>
+                    <div className="timeline-meta">
+                      <span>{scopeLabel}</span>
+                      <span>{taskPriorityLabel[priority] ?? priority}优先级</span>
+                    </div>
                   </div>
                   <span className={`status-badge priority-${priority}`}>{String(task.progress)}%</span>
                 </div>

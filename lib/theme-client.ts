@@ -3,6 +3,7 @@
 import { defaultThemeConfig, normalizeThemeConfig, resolveThemeVariables, type ThemeConfig } from "@/lib/theme-presets";
 
 export const themeStorageKey = "research-workbench-theme";
+export const themeVarsStorageKey = "research-workbench-theme-vars";
 
 export function effectiveThemeMode(config: ThemeConfig): "light" | "dark" {
   if (config.mode === "light" || config.mode === "dark") return config.mode;
@@ -17,7 +18,13 @@ export function applyThemeConfig(input: ThemeConfig, persist = true) {
   root.dataset.theme = mode;
   root.dataset.themePreset = config.preset;
   for (const [key,value] of Object.entries(resolveThemeVariables(config, mode))) root.style.setProperty(key, value);
-  if (persist) localStorage.setItem(themeStorageKey, JSON.stringify(config));
+  if (persist) {
+    localStorage.setItem(themeStorageKey, JSON.stringify(config));
+    localStorage.setItem(themeVarsStorageKey, JSON.stringify({
+      light: resolveThemeVariables(config, "light"),
+      dark: resolveThemeVariables(config, "dark"),
+    }));
+  }
   return { config, mode };
 }
 

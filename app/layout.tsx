@@ -10,9 +10,34 @@ export const metadata: Metadata = {
   icons: { icon: "/favicon.svg" },
 };
 
+const themeInitScript = `(() => {
+  try {
+    const raw = localStorage.getItem("research-workbench-theme");
+    const cfg = raw ? JSON.parse(raw) : {};
+    const rawMode = cfg && (cfg.mode === "light" || cfg.mode === "dark" || cfg.mode === "system") ? cfg.mode : "system";
+    const mode = rawMode === "system" ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : rawMode;
+    const root = document.documentElement;
+    root.dataset.theme = mode;
+    root.dataset.themePreset = (cfg && typeof cfg.preset === "string" && cfg.preset) || "signal";
+    const varsRaw = localStorage.getItem("research-workbench-theme-vars");
+    if (varsRaw) {
+      const vars = JSON.parse(varsRaw);
+      const map = vars && vars[mode];
+      if (map && typeof map === "object") {
+        for (const [k, v] of Object.entries(map)) {
+          if (/^--[a-z0-9-]+$/.test(k) && typeof v === "string") root.style.setProperty(k, v);
+        }
+      }
+    }
+  } catch {}
+})();`;
+
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="zh-CN" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
+      </head>
       <body>{children}</body>
     </html>
   );

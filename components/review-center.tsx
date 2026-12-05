@@ -100,7 +100,7 @@ export function ReviewCenter({ initialData }: { initialData: ReviewData }) {
     <div className="review-page">
       <PageHeader
         title="复盘中心"
-        description={`${data.isCurrentWeek ? "本周" : "历史周"} ${formatDate(data.start)} — ${formatDate(data.end)} · 自动汇总进展，再决定下一阶段往哪里用力。`}
+        description={`${data.isCurrentWeek ? "本周" : "历史周"} ${formatDate(data.start)} 至 ${formatDate(data.end)} · 自动汇总进展，再决定下一阶段往哪里用力。`}
         actions={
           <>
             <button type="button" className="button secondary" disabled={loadingWeek} onClick={() => void switchWeek(data.prevStart)}>
@@ -253,7 +253,7 @@ export function ReviewCenter({ initialData }: { initialData: ReviewData }) {
           <div>
             <label>
               <span>下周重点</span>
-              <small>尽量只写 1–3 个真正重要的推进目标。</small>
+              <small>尽量只写 1 到 3 个真正重要的推进目标。</small>
               {previewMode ? (
                 <div className="md-preview-box">
                   {nextFocus.trim() ? <MarkdownContent text={nextFocus} /> : <span className="subtle-empty">暂无下周重点</span>}

@@ -20,6 +20,8 @@ type Palette = {
   text3: string;
   border: string;
   borderStrong: string;
+  primary?: string;
+  primaryHover?: string;
   accent: string;
   accentBright: string;
   accentSoft: string;
@@ -36,6 +38,9 @@ type Palette = {
   hero: string;
   heroText: string;
   heroMuted: string;
+  heroAccent?: string;
+  brandMarkBg?: string;
+  brandMarkFg?: string;
 };
 
 type ThemePreset = {
@@ -48,6 +53,32 @@ type ThemePreset = {
 const p = (value: Palette) => value;
 
 export const themePresets = {
+  signal: {
+    name: "电研工作台",
+    description: "深海蓝主结构与电光青信号（DESIGN.md 默认）",
+    light: p({
+      background:"#f4f7fa",surface:"#ffffff",surfaceAlt:"#edf2f6",surfaceStrong:"#e4ebf1",
+      text:"#10233f",text2:"#51647d",text3:"#5f6f82",
+      border:"#d9e2e9",borderStrong:"#c4d1db",
+      primary:"#082b55",primaryHover:"#0c3c70",
+      accent:"#06727a",accentBright:"#26c3c0",accentSoft:"#d9f1f0",
+      success:"#158261",successSoft:"#dcf3e9",warning:"#955900",warningSoft:"#fff0d5",danger:"#c73f4b",dangerSoft:"#fae8e9",
+      sidebar:"#071d3b",sidebarText:"#eaf3fb",sidebarMuted:"#98b1c8",sidebarActive:"#103258",
+      hero:"#0a315d",heroText:"#f2f7fc",heroMuted:"#a8c1d6",heroAccent:"#3cd7d3",
+      brandMarkBg:"#26c3c0",brandMarkFg:"#071d3b",
+    }),
+    dark: p({
+      background:"#071321",surface:"#0c1c2d",surfaceAlt:"#11263a",surfaceStrong:"#173047",
+      text:"#e9f2fa",text2:"#a7b7ca",text3:"#8da0b5",
+      border:"#21384e",borderStrong:"#31506b",
+      primary:"#42cfca",primaryHover:"#52e1db",
+      accent:"#42cfca",accentBright:"#52e1db",accentSoft:"#113a42",
+      success:"#62d6aa",successSoft:"#173a31",warning:"#f4bd61",warningSoft:"#3b2e19",danger:"#ff8f98",dangerSoft:"#44232d",
+      sidebar:"#06111e",sidebarText:"#e9f2fa",sidebarMuted:"#8ea6be",sidebarActive:"#102840",
+      hero:"#0b223d",heroText:"#f2f7fc",heroMuted:"#9db7cd",heroAccent:"#52e1db",
+      brandMarkBg:"#42cfca",brandMarkFg:"#071321",
+    }),
+  },
   codex: {
     name: "Codex",
     description: "克制的中性色与清晰蓝色强调",
@@ -118,7 +149,7 @@ export const themePresets = {
 
 export type ThemePresetId = keyof typeof themePresets;
 
-export const defaultThemeConfig: ThemeConfig = { preset: "codex", mode: "system", overrides: {} };
+export const defaultThemeConfig: ThemeConfig = { preset: "signal", mode: "system", overrides: {} };
 
 export function isThemePreset(value: string): value is ThemePresetId {
   return value in themePresets;
@@ -140,16 +171,48 @@ function mix(a: string, b: string, weight: number) {
   const A=hexToRgb(a), B=hexToRgb(b); if(!A || !B) return a;
   return rgbToHex(A.r*(1-weight)+B.r*weight, A.g*(1-weight)+B.g*weight, A.b*(1-weight)+B.b*weight);
 }
+function srgbChannel(c: number) {
+  const s = c / 255;
+  return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+function relativeLuminance(hex: string) {
+  const rgb = hexToRgb(hex);
+  if (!rgb) return 0;
+  return 0.2126 * srgbChannel(rgb.r) + 0.7152 * srgbChannel(rgb.g) + 0.0722 * srgbChannel(rgb.b);
+}
+export function contrastRatio(a: string, b: string): number {
+  const l1 = relativeLuminance(a);
+  const l2 = relativeLuminance(b);
+  const bright = Math.max(l1, l2);
+  const dark = Math.min(l1, l2);
+  return (bright + 0.05) / (dark + 0.05);
+}
+function pickContrastInk(bgHex: string, darkInk = "#071321", lightInk = "#ffffff"): string {
+  const cDark = contrastRatio(darkInk, bgHex);
+  const cLight = contrastRatio(lightInk, bgHex);
+  if (Math.max(cDark, cLight) < 4.5) return cDark >= cLight ? "#000000" : "#ffffff";
+  return cDark >= cLight ? darkInk : lightInk;
+}
 
 export function resolveThemePalette(config: ThemeConfig, mode: "light" | "dark") {
-  const preset = themePresets[config.preset] ?? themePresets.codex;
+  const preset = themePresets[config.preset] ?? themePresets.signal;
   const base = { ...preset[mode] };
   const o = config.overrides ?? {};
+  const hadDistinctPrimary = Boolean(preset[mode].primary && preset[mode].primary !== preset[mode].accent);
   if (o.accent) {
     base.accent = o.accent;
     base.accentBright = mix(o.accent, mode === "dark" ? "#ffffff" : "#000000", mode === "dark" ? .18 : .08);
     base.accentSoft = mix(o.accent, base.surface, .82);
     base.sidebarActive = mix(o.accent, base.sidebar, .84);
+    base.heroAccent = base.accentBright;
+    if (!hadDistinctPrimary) {
+      base.primary = o.accent;
+      base.primaryHover = base.accentBright;
+    }
+    if (preset[mode].brandMarkBg) {
+      base.brandMarkBg = base.accentBright;
+      base.brandMarkFg = pickContrastInk(base.brandMarkBg);
+    }
   }
   if (o.title) base.text = o.title;
   if (o.body) base.text2 = o.body;
@@ -162,7 +225,27 @@ export function resolveThemePalette(config: ThemeConfig, mode: "light" | "dark")
   if (o.sidebar) base.sidebar = o.sidebar;
   if (o.sidebarText) base.sidebarText = o.sidebarText;
   if (o.sidebarMuted) base.sidebarMuted = o.sidebarMuted;
-  return base;
+
+  const primary = base.primary ?? base.accent;
+  const primaryHover = base.primaryHover ?? base.accentBright;
+  const primaryInk = pickContrastInk(primary);
+  const accentInk = pickContrastInk(base.accent);
+  const successInk = pickContrastInk(base.success);
+  const heroAccent = base.heroAccent ?? base.accentBright;
+  const brandMarkBg = base.brandMarkBg ?? base.accentSoft;
+  const brandMarkFg = base.brandMarkFg ?? (contrastRatio(base.accent, brandMarkBg) >= 3.0 ? base.accent : pickContrastInk(brandMarkBg));
+
+  return {
+    ...base,
+    primary,
+    primaryHover,
+    primaryInk,
+    accentInk,
+    successInk,
+    heroAccent,
+    brandMarkBg,
+    brandMarkFg,
+  };
 }
 
 export function resolveThemeVariables(config: ThemeConfig, mode: "light" | "dark") {
@@ -171,11 +254,26 @@ export function resolveThemeVariables(config: ThemeConfig, mode: "light" | "dark
     "--ink":x.text, "--body-text":x.text, "--ink-2":x.text2, "--ink-3":x.text3,
     "--paper":x.background, "--surface":x.surface, "--surface-2":x.surfaceAlt, "--surface-3":x.surfaceStrong,
     "--line":x.border, "--line-strong":x.borderStrong,
-    "--navy":x.accent, "--navy-2":x.accentBright, "--cyan":x.accent, "--cyan-bright":x.accentBright, "--cyan-soft":x.accentSoft,
+    "--navy":x.primary, "--navy-2":x.primaryHover, "--cyan":x.accent, "--cyan-bright":x.accentBright, "--cyan-soft":x.accentSoft,
+    "--on-primary":x.primaryInk, "--on-accent":x.accentInk, "--on-success":x.successInk,
+    "--brand-mark-bg":x.brandMarkBg, "--brand-mark-fg":x.brandMarkFg,
     "--success":x.success, "--success-soft":x.successSoft, "--warning":x.warning, "--warning-soft":x.warningSoft, "--danger":x.danger, "--danger-soft":x.dangerSoft,
     "--sidebar-bg":x.sidebar, "--sidebar-fg":x.sidebarText, "--sidebar-muted":x.sidebarMuted, "--sidebar-active-bg":x.sidebarActive,
-    "--hero-bg":x.hero, "--hero-fg":x.heroText, "--hero-muted":x.heroMuted,
+    "--hero-bg":x.hero, "--hero-fg":x.heroText, "--hero-muted":x.heroMuted, "--hero-accent":x.heroAccent,
+    "--hero-danger":mode === "dark" ? "#5a1d28" : "#6e2431",
+    "--hero-warn":"#ffcf7b", "--hero-ok":"#77dbb6",
   } as Record<string,string>;
+}
+
+export function buildThemeStyleText(config: ThemeConfig): string {
+  const formatDecls = (vars: Record<string, string>) =>
+    Object.entries(vars)
+      .filter(([k, v]) => /^--[a-z0-9-]+$/.test(k) && /^#[0-9a-fA-F]{6}$/.test(v))
+      .map(([k, v]) => `${k}:${v}`)
+      .join(";");
+  const light = formatDecls(resolveThemeVariables(config, "light"));
+  const dark = formatDecls(resolveThemeVariables(config, "dark"));
+  return `:root{${light}}:root[data-theme="dark"]{${dark}}`;
 }
 
 export function normalizeThemeConfig(value: Partial<ThemeConfig> | null | undefined): ThemeConfig {
