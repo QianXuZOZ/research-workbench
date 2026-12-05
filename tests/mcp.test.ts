@@ -10,6 +10,7 @@ process.env.MCP_PUBLIC_ORIGIN = "https://lab.example.test";
 
 let authorizeMcpRequest: typeof import("../lib/mcp-auth").authorizeMcpRequest;
 let requiredScopeForMcpRequest: typeof import("../lib/mcp-auth").requiredScopeForMcpRequest;
+let requiredScopesForMcpRequest: typeof import("../lib/mcp-auth").requiredScopesForMcpRequest;
 
 describe("MCP bearer authentication", () => {
   beforeAll(async () => {
@@ -17,6 +18,7 @@ describe("MCP bearer authentication", () => {
     const auth = await import("../lib/mcp-auth");
     authorizeMcpRequest = auth.authorizeMcpRequest;
     requiredScopeForMcpRequest = auth.requiredScopeForMcpRequest;
+    requiredScopesForMcpRequest = auth.requiredScopesForMcpRequest;
   });
 
   afterAll(async () => {
@@ -42,12 +44,21 @@ describe("MCP bearer authentication", () => {
     process.env.MCP_ACCESS_TOKEN = "a".repeat(48);
     const bad = authorizeMcpRequest(new Request("https://lab.example.test/mcp", { headers: { authorization: "Bearer wrong" } }));
     expect(bad.ok).toBe(false);
-    const good = authorizeMcpRequest(new Request("https://lab.example.test/mcp", { headers: { authorization: `Bearer ${"a".repeat(48)}` } }), "workbench.write");
-    expect(good.ok).toBe(true);
+    const goodWrite = authorizeMcpRequest(new Request("https://lab.example.test/mcp", { headers: { authorization: `Bearer ${"a".repeat(48)}` } }), "workbench.write");
+    expect(goodWrite.ok).toBe(true);
+    const goodDelete = authorizeMcpRequest(new Request("https://lab.example.test/mcp", { headers: { authorization: `Bearer ${"a".repeat(48)}` } }), "workbench.delete");
+    expect(goodDelete.ok).toBe(true);
+    if (goodDelete.ok) {
+      expect(goodDelete.auth.scopes).toContain("workbench.delete");
+    }
     process.env.MCP_ACCESS_TOKEN = previous;
   });
 
-  it("requires write scope for mutating MCP tool calls", async () => {
+  it("enforces separate write and delete scopes including bulk operations and batches", async () => {
+    const previous = process.env.MCP_ACCESS_TOKEN;
+    process.env.MCP_ACCESS_TOKEN = "a".repeat(48);
+    const { makePreviewToken } = await import("../lib/mcp-server");
+
     const readRequest = new Request("https://lab.example.test/mcp", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -58,11 +69,16 @@ describe("MCP bearer authentication", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "capture_item", arguments: {} } }),
     });
+    const archiveRequest = new Request("https://lab.example.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "archive_record", arguments: {} } }),
+    });
     expect(await requiredScopeForMcpRequest(readRequest)).toBe("workbench.read");
     expect(await requiredScopeForMcpRequest(writeRequest)).toBe("workbench.write");
+    expect(await requiredScopeForMcpRequest(archiveRequest)).toBe("workbench.write");
 
     for (const toolName of [
-      "archive_record",
       "delete_record",
       "delete_task",
       "delete_link",
@@ -75,13 +91,63 @@ describe("MCP bearer authentication", () => {
       const req = new Request("https://lab.example.test/mcp", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: toolName, arguments: {} } }),
+        body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: toolName, arguments: {} } }),
       });
-      expect(await requiredScopeForMcpRequest(req)).toBe("workbench.write");
+      expect(await requiredScopeForMcpRequest(req)).toBe("workbench.delete");
     }
+
+    const previewWriteReq = new Request("https://lab.example.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "preview_bulk_operation", arguments: { operation: "create_tasks" } } }),
+    });
+    const previewDeleteRecordsReq = new Request("https://lab.example.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "preview_bulk_operation", arguments: { operation: "delete_records" } } }),
+    });
+    const previewDeleteTasksReq = new Request("https://lab.example.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "preview_bulk_operation", arguments: { operation: "delete_tasks" } } }),
+    });
+    expect(await requiredScopeForMcpRequest(previewWriteReq)).toBe("workbench.write");
+    expect(await requiredScopeForMcpRequest(previewDeleteRecordsReq)).toBe("workbench.delete");
+    expect(await requiredScopeForMcpRequest(previewDeleteTasksReq)).toBe("workbench.delete");
+
+    const execWriteToken = makePreviewToken("create_tasks", { items: [] });
+    const execDeleteRecordsToken = makePreviewToken("delete_records", { type: "papers", items: [] });
+    const execDeleteTasksToken = makePreviewToken("delete_tasks", { items: [] });
+    expect(await requiredScopeForMcpRequest(new Request("https://lab.example.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "execute_bulk_operation", arguments: { previewToken: execWriteToken } } }),
+    }))).toBe("workbench.write");
+    expect(await requiredScopeForMcpRequest(new Request("https://lab.example.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "execute_bulk_operation", arguments: { previewToken: execDeleteRecordsToken } } }),
+    }))).toBe("workbench.delete");
+    expect(await requiredScopeForMcpRequest(new Request("https://lab.example.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "execute_bulk_operation", arguments: { previewToken: execDeleteTasksToken } } }),
+    }))).toBe("workbench.delete");
+
+    const batchReq = new Request("https://lab.example.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify([
+        { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "create_task", arguments: {} } },
+        { jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "delete_record", arguments: {} } },
+      ]),
+    });
+    expect(await requiredScopesForMcpRequest(batchReq)).toEqual(["workbench.write", "workbench.delete"]);
+
+    process.env.MCP_ACCESS_TOKEN = previous;
   });
 
-  it("keeps MCP tool annotations and writeTools scope mapping in sync", async () => {
+  it("keeps MCP tool annotations and read/write/delete scope mapping in sync", async () => {
     const { InMemoryTransport } = await import("@modelcontextprotocol/server");
     const { buildResearchMcpServer } = await import("../lib/mcp-server");
     const server = buildResearchMcpServer();
@@ -124,12 +190,12 @@ describe("MCP bearer authentication", () => {
       const scope = await requiredScopeForMcpRequest(req);
       if (tool.annotations?.readOnlyHint === true) {
         expect(scope).toBe("workbench.read");
-      } else {
-        expect(scope).toBe("workbench.write");
-      }
-      if (tool.name.startsWith("delete_") || tool.name.startsWith("bulk_delete_")) {
+      } else if (tool.name.startsWith("delete_") || tool.name.startsWith("bulk_delete_")) {
+        expect(scope).toBe("workbench.delete");
         expect(tool.annotations?.destructiveHint).toBe(true);
         expect(tool.annotations?.readOnlyHint).toBe(false);
+      } else {
+        expect(scope).toBe("workbench.write");
       }
     }
 

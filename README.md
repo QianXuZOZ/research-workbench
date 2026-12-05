@@ -181,7 +181,7 @@ MCP 3.1 exposes Research OS workflow tools while keeping the earlier record/task
 - `create_task` / `update_task`
 - `link_records`
 
-**Delete** (requires `workbench.write`; marked with `destructiveHint: true` for client confirmation and recorded as `MCP 删除...` in activity logs)
+**Delete** (requires `workbench.delete`, independent of `workbench.write`; marked with `destructiveHint: true` for client confirmation and recorded as `MCP 删除...` in activity logs; static `MCP_ACCESS_TOKEN` grants `workbench.read`, `workbench.write`, and `workbench.delete`)
 - `delete_record` — permanently delete one research record and cascade-clean its child tasks, attachments, links, tags, revisions, and search index.
 - `delete_task` / `delete_link` / `delete_inbox_item` / `delete_attachment` / `delete_weekly_review`
 - `bulk_delete_records` / `bulk_delete_tasks` — atomically delete up to 100 records or tasks.
@@ -190,7 +190,7 @@ MCP 3.1 exposes Research OS workflow tools while keeping the earlier record/task
 
 - `bulk_create_records` / `bulk_update_records` / `bulk_delete_records`
 - `bulk_create_tasks` / `bulk_update_tasks` / `bulk_delete_tasks`
-- `preview_bulk_operation` / `execute_bulk_operation` (supports `create_records`, `update_records`, `delete_records`, `create_tasks`, `update_tasks`, `delete_tasks`)
+- `preview_bulk_operation` / `execute_bulk_operation` (requires `workbench.write` for `create_records`, `update_records`, `create_tasks`, `update_tasks`, and `workbench.delete` for `delete_records`, `delete_tasks`)
 
 Backup restore, password management, and system administration operations remain intentionally not exposed.
 
@@ -225,7 +225,7 @@ After deploying the OAuth-enabled version, create a custom MCP app in ChatGPT de
 3. Choose **OAuth** authentication.
 4. Click **Scan Tools**.
 5. ChatGPT opens the Workbench login page. Sign in with the existing Workbench administrator account.
-6. Review the requested `workbench.read` / `workbench.write` permissions and click **允许连接**.
+6. Review the requested `workbench.read` / `workbench.write` / `workbench.delete` permissions and click **允许连接** (existing ChatGPT OAuth connections need to re-authorize to obtain `workbench.delete`).
 7. After the OAuth redirect finishes, wait for tool scanning to complete and create/enable the app.
 
 The server validates ChatGPT's CIMD metadata and callback URI. With issuer identification enabled, ChatGPT can use the stable client ID `https://chatgpt.com/oauth/client.json` and stable callback `https://chatgpt.com/connector_platform_oauth_redirect`.

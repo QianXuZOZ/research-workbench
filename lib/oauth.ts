@@ -3,7 +3,7 @@ import { sqlite } from "@/lib/db";
 import { secureCompare } from "@/lib/auth";
 import { nowIso } from "@/lib/utils";
 
-export const WORKBENCH_SCOPES = ["workbench.read", "workbench.write"] as const;
+export const WORKBENCH_SCOPES = ["workbench.read", "workbench.write", "workbench.delete"] as const;
 export type WorkbenchScope = (typeof WORKBENCH_SCOPES)[number];
 
 const CHATGPT_STABLE_CLIENT_ID = "https://chatgpt.com/oauth/client.json";
@@ -245,8 +245,9 @@ export function oauthSuccessRedirect(request: OAuthAuthorizationRequest, code: s
   return url;
 }
 
-export function oauthChallenge(scope: WorkbenchScope = "workbench.read", error?: string, description?: string) {
-  const fields = [`resource_metadata="${protectedResourceMetadataUrl()}"`, `scope="${scope}"`];
+export function oauthChallenge(scope: WorkbenchScope | WorkbenchScope[] = "workbench.read", error?: string, description?: string) {
+  const scopeValue = Array.isArray(scope) ? [...new Set(scope)].join(" ") : scope;
+  const fields = [`resource_metadata="${protectedResourceMetadataUrl()}"`, `scope="${scopeValue}"`];
   if (error) fields.push(`error="${error.replaceAll('"', "")}"`);
   if (description) fields.push(`error_description="${description.replaceAll('"', "")}"`);
   return "Bearer " + fields.join(", ");

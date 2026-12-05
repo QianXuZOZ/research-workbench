@@ -40,8 +40,10 @@ describe("MCP OAuth 2.1 PKCE", () => {
     expect(auth.code_challenge_methods_supported).toContain("S256");
     expect(auth.client_id_metadata_document_supported).toBe(true);
     expect(auth.token_endpoint_auth_methods_supported).toEqual(["none"]);
+    expect(auth.scopes_supported).toContain("workbench.delete");
     expect(resource.resource).toBe("https://lab.example.test/mcp");
     expect(resource.authorization_servers).toEqual(["https://lab.example.test"]);
+    expect(resource.scopes_supported).toContain("workbench.delete");
   });
 
   it("accepts the exact pre-registered ChatGPT client when metadata fetch is unavailable", async () => {
@@ -144,13 +146,15 @@ describe("MCP OAuth 2.1 PKCE", () => {
     expect(() => rotateRefreshToken({ refreshToken: first.refresh_token, clientId: request.clientId, resource: request.resource })).toThrow("invalid_grant");
   });
 
-  it("keeps static Codex bearer auth and enforces OAuth write scopes", async () => {
-    const [{ authorizeMcpRequest }, { createAuthorizationCode, exchangeAuthorizationCode, parseAuthorizationRequest }] = await Promise.all([
+  it("keeps static Codex bearer auth and separates OAuth write and delete scopes", async () => {
+    const [{ authorizeMcpRequest, requiredScopesForMcpRequest }, { createAuthorizationCode, exchangeAuthorizationCode, parseAuthorizationRequest }, { makePreviewToken }] = await Promise.all([
       import("../lib/mcp-auth"),
       import("../lib/oauth"),
+      import("../lib/mcp-server"),
     ]);
     const staticRequest = new Request("https://lab.example.test/mcp", { headers: { authorization: "Bearer " + "s".repeat(48) } });
     expect(authorizeMcpRequest(staticRequest, "workbench.write").ok).toBe(true);
+    expect(authorizeMcpRequest(staticRequest, "workbench.delete").ok).toBe(true);
 
     const verifier = "z".repeat(64);
     const authRequest = parseAuthorizationRequest(new URLSearchParams({
@@ -178,15 +182,7 @@ describe("MCP OAuth 2.1 PKCE", () => {
       expect(denied.response.headers.get("www-authenticate")).toContain("insufficient_scope");
     }
 
-    const { requiredScopeForMcpRequest } = await import("../lib/mcp-auth");
-    const deleteScope = await requiredScopeForMcpRequest(new Request("https://lab.example.test/mcp", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "delete_record", arguments: {} } }),
-    }));
-    expect(deleteScope).toBe("workbench.write");
-    expect(authorizeMcpRequest(oauthRequest, deleteScope).ok).toBe(false);
-
+    // Write-only token (read + write) must NOT be allowed to call delete tools or delete bulk ops
     const writeVerifier = "w".repeat(64);
     const writeAuthRequest = parseAuthorizationRequest(new URLSearchParams({
       response_type: "code",
@@ -204,7 +200,58 @@ describe("MCP OAuth 2.1 PKCE", () => {
       codeVerifier: writeVerifier,
       resource: writeAuthRequest.resource,
     });
-    const writeOauthRequest = new Request("https://lab.example.test/mcp", { headers: { authorization: "Bearer " + writeToken.access_token } });
-    expect(authorizeMcpRequest(writeOauthRequest, deleteScope).ok).toBe(true);
+    const writeHeaders = { authorization: "Bearer " + writeToken.access_token, "content-type": "application/json" };
+    expect(authorizeMcpRequest(new Request("https://lab.example.test/mcp", { headers: writeHeaders }), "workbench.write").ok).toBe(true);
+
+    const deletePreviewToken = makePreviewToken("delete_records", { type: "papers", items: [] });
+    const deniedCalls = [
+      { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "delete_record", arguments: {} } },
+      { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "preview_bulk_operation", arguments: { operation: "delete_records" } } },
+      { jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "execute_bulk_operation", arguments: { previewToken: deletePreviewToken } } },
+      [
+        { jsonrpc: "2.0", id: 13, method: "tools/call", params: { name: "create_task", arguments: {} } },
+        { jsonrpc: "2.0", id: 14, method: "tools/call", params: { name: "delete_record", arguments: {} } },
+      ],
+    ];
+    for (const payload of deniedCalls) {
+      const req = new Request("https://lab.example.test/mcp", { method: "POST", headers: writeHeaders, body: JSON.stringify(payload) });
+      const scopes = await requiredScopesForMcpRequest(req);
+      expect(scopes).toContain("workbench.delete");
+      const res = authorizeMcpRequest(req, scopes);
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.response.status).toBe(401);
+        const www = res.response.headers.get("www-authenticate") ?? "";
+        expect(www).toContain("insufficient_scope");
+        expect(www).toContain("workbench.read");
+        expect(www).toContain("workbench.write");
+        expect(www).toContain("workbench.delete");
+      }
+    }
+
+    // Token with workbench.read + workbench.write + workbench.delete passes all delete calls and mixed batches
+    const fullVerifier = "d".repeat(64);
+    const fullAuthRequest = parseAuthorizationRequest(new URLSearchParams({
+      response_type: "code",
+      client_id: "https://chatgpt.com/oauth/client.json",
+      redirect_uri: "https://chatgpt.com/connector_platform_oauth_redirect",
+      code_challenge: challenge(fullVerifier),
+      code_challenge_method: "S256",
+      resource: "https://lab.example.test/mcp",
+      scope: "workbench.read workbench.write workbench.delete",
+    }));
+    const fullToken = exchangeAuthorizationCode({
+      code: createAuthorizationCode(adminId, fullAuthRequest),
+      clientId: fullAuthRequest.clientId,
+      redirectUri: fullAuthRequest.redirectUri,
+      codeVerifier: fullVerifier,
+      resource: fullAuthRequest.resource,
+    });
+    const fullHeaders = { authorization: "Bearer " + fullToken.access_token, "content-type": "application/json" };
+    for (const payload of deniedCalls) {
+      const req = new Request("https://lab.example.test/mcp", { method: "POST", headers: fullHeaders, body: JSON.stringify(payload) });
+      const scopes = await requiredScopesForMcpRequest(req);
+      expect(authorizeMcpRequest(req, scopes).ok).toBe(true);
+    }
   });
 });

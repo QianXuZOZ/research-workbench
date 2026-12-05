@@ -37,6 +37,7 @@ const quickCaptureTypeSchema = z.enum(["inbox", "task", "question", "finding", "
 const inboxStatusSchema = z.enum(["inbox", "processed"]);
 const readSecuritySchemes = [{ type: "oauth2" as const, scopes: ["workbench.read"] }];
 const writeSecuritySchemes = [{ type: "oauth2" as const, scopes: ["workbench.write"] }];
+const deleteSecuritySchemes = [{ type: "oauth2" as const, scopes: ["workbench.delete"] }];
 const destructiveAnnotations = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
 const archiveAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const PREVIEW_TTL_MS = 15 * 60_000;
@@ -419,7 +420,7 @@ export function buildResearchMcpServer() {
       id: z.string().uuid(),
     },
     annotations: destructiveAnnotations,
-    _meta: { securitySchemes: writeSecuritySchemes },
+    _meta: { securitySchemes: deleteSecuritySchemes },
   }, async ({ type, id }) => result(deleteRecord(type, id, "mcp")));
 
   server.registerTool("delete_task", {
@@ -428,7 +429,7 @@ export function buildResearchMcpServer() {
       id: z.string().uuid(),
     },
     annotations: destructiveAnnotations,
-    _meta: { securitySchemes: writeSecuritySchemes },
+    _meta: { securitySchemes: deleteSecuritySchemes },
   }, async ({ id }) => result(deleteTask(id, "mcp")));
 
   server.registerTool("delete_link", {
@@ -437,7 +438,7 @@ export function buildResearchMcpServer() {
       id: z.string().uuid(),
     },
     annotations: destructiveAnnotations,
-    _meta: { securitySchemes: writeSecuritySchemes },
+    _meta: { securitySchemes: deleteSecuritySchemes },
   }, async ({ id }) => result(deleteLink(id, "mcp")));
 
   server.registerTool("delete_inbox_item", {
@@ -446,7 +447,7 @@ export function buildResearchMcpServer() {
       id: z.string().uuid(),
     },
     annotations: destructiveAnnotations,
-    _meta: { securitySchemes: writeSecuritySchemes },
+    _meta: { securitySchemes: deleteSecuritySchemes },
   }, async ({ id }) => result(deleteInboxItem(id, "mcp")));
 
   server.registerTool("delete_attachment", {
@@ -455,7 +456,7 @@ export function buildResearchMcpServer() {
       id: z.string().uuid(),
     },
     annotations: destructiveAnnotations,
-    _meta: { securitySchemes: writeSecuritySchemes },
+    _meta: { securitySchemes: deleteSecuritySchemes },
   }, async ({ id }) => result(deleteAttachment(id, "mcp")));
 
   server.registerTool("delete_weekly_review", {
@@ -465,7 +466,7 @@ export function buildResearchMcpServer() {
       periodStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     },
     annotations: destructiveAnnotations,
-    _meta: { securitySchemes: writeSecuritySchemes },
+    _meta: { securitySchemes: deleteSecuritySchemes },
   }, async ({ id, periodStart }) => result(deleteWeeklyReview({ id, periodStart }, "mcp")));
 
   server.registerTool("bulk_delete_records", {
@@ -475,7 +476,7 @@ export function buildResearchMcpServer() {
       ids: z.array(z.string().uuid()).min(1).max(100),
     },
     annotations: destructiveAnnotations,
-    _meta: { securitySchemes: writeSecuritySchemes },
+    _meta: { securitySchemes: deleteSecuritySchemes },
   }, async ({ type, ids }) => result(deleteRecordsBulk(type, ids, "mcp")));
 
   server.registerTool("bulk_delete_tasks", {
@@ -484,7 +485,7 @@ export function buildResearchMcpServer() {
       ids: z.array(z.string().uuid()).min(1).max(100),
     },
     annotations: destructiveAnnotations,
-    _meta: { securitySchemes: writeSecuritySchemes },
+    _meta: { securitySchemes: deleteSecuritySchemes },
   }, async ({ ids }) => result(deleteTasksBulk(ids, "mcp")));
 
   return server;
