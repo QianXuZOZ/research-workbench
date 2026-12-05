@@ -12,7 +12,7 @@ export const DEFAULT_SETTINGS = {
   institution: "",
   researchDirection: "电力系统",
   timezone: envTimeZone && isValidTimeZone(envTimeZone) ? envTimeZone : "Asia/Hong_Kong",
-  themePreset: "signal",
+  themePreset: "paper-ink",
   themeMode: "system",
   themeOverrides: "{}",
 };
@@ -25,7 +25,7 @@ export const settingsPatchSchema = z.object({
   institution: z.string().trim().max(200),
   researchDirection: z.string().trim().max(200),
   timezone: z.string().trim().max(100).refine(isValidTimeZone, "无效的 IANA 时区"),
-  themePreset: z.enum(["signal", "codex", "github", "gruvbox", "catppuccin", "everforest", "linear", "notion", "one", "nord", "tokyo-night", "solarized"]),
+  themePreset: z.enum(["signal", "paper-ink", "codex", "github", "gruvbox", "catppuccin", "everforest", "linear", "notion", "one", "nord", "tokyo-night", "solarized"]),
   themeMode: z.enum(["light", "dark", "system"]),
   themeOverrides: z.string().max(3000),
 }).partial().refine((value) => Object.keys(value).length > 0, "至少需要一个设置项");

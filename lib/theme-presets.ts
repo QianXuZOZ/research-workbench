@@ -35,6 +35,8 @@ type Palette = {
   sidebarText: string;
   sidebarMuted: string;
   sidebarActive: string;
+  sidebarActiveFg?: string;
+  sidebarActiveIcon?: string;
   hero: string;
   heroText: string;
   heroMuted: string;
@@ -53,9 +55,35 @@ type ThemePreset = {
 const p = (value: Palette) => value;
 
 export const themePresets = {
+  "paper-ink": {
+    name: "素纸黑墨",
+    description: "暖白纸感与高对比黑墨激活态（默认）",
+    light: p({
+      background:"#f5f4f0",surface:"#ffffff",surfaceAlt:"#efeee9",surfaceStrong:"#e5e3dc",
+      text:"#141411",text2:"#525049",text3:"#78756c",
+      border:"#e5e3dc",borderStrong:"#cfccc3",
+      primary:"#141411",primaryHover:"#2a2a25",
+      accent:"#181815",accentBright:"#2e2d28",accentSoft:"#ebeae4",
+      success:"#1f6f4a",successSoft:"#e3f1e9",warning:"#9a5b08",warningSoft:"#f9eed8",danger:"#b83b36",dangerSoft:"#f8e5e4",
+      sidebar:"#f9f8f6",sidebarText:"#151512",sidebarMuted:"#66645d",sidebarActive:"#141411",sidebarActiveFg:"#faf9f6",sidebarActiveIcon:"#faf9f6",
+      hero:"#181815",heroText:"#faf9f6",heroMuted:"#b5b2a8",heroAccent:"#f0efe9",
+      brandMarkBg:"#141411",brandMarkFg:"#faf9f6",
+    }),
+    dark: p({
+      background:"#121210",surface:"#1a1a17",surfaceAlt:"#23231f",surfaceStrong:"#2e2e29",
+      text:"#f4f3ef",text2:"#b8b5ab",text3:"#8f8c82",
+      border:"#2c2b26",borderStrong:"#403f38",
+      primary:"#f4f3ef",primaryHover:"#e5e3dc",
+      accent:"#f0efe9",accentBright:"#ffffff",accentSoft:"#292823",
+      success:"#63c995",successSoft:"#1a3528",warning:"#ebb658",warningSoft:"#3a2d16",danger:"#f28782",dangerSoft:"#422120",
+      sidebar:"#161613",sidebarText:"#f4f3ef",sidebarMuted:"#98958b",sidebarActive:"#f4f3ef",sidebarActiveFg:"#141411",sidebarActiveIcon:"#141411",
+      hero:"#1e1e1a",heroText:"#f4f3ef",heroMuted:"#a9a69d",heroAccent:"#f4f3ef",
+      brandMarkBg:"#f4f3ef",brandMarkFg:"#141411",
+    }),
+  },
   signal: {
     name: "电研工作台",
-    description: "深海蓝主结构与电光青信号（DESIGN.md 默认）",
+    description: "深海蓝主结构与电光青信号（DESIGN.md 经典）",
     light: p({
       background:"#f4f7fa",surface:"#ffffff",surfaceAlt:"#edf2f6",surfaceStrong:"#e4ebf1",
       text:"#10233f",text2:"#51647d",text3:"#5f6f82",
@@ -149,7 +177,7 @@ export const themePresets = {
 
 export type ThemePresetId = keyof typeof themePresets;
 
-export const defaultThemeConfig: ThemeConfig = { preset: "signal", mode: "system", overrides: {} };
+export const defaultThemeConfig: ThemeConfig = { preset: "paper-ink", mode: "system", overrides: {} };
 
 export function isThemePreset(value: string): value is ThemePresetId {
   return value in themePresets;
@@ -195,7 +223,7 @@ function pickContrastInk(bgHex: string, darkInk = "#071321", lightInk = "#ffffff
 }
 
 export function resolveThemePalette(config: ThemeConfig, mode: "light" | "dark") {
-  const preset = themePresets[config.preset] ?? themePresets.signal;
+  const preset = themePresets[config.preset] ?? themePresets["paper-ink"];
   const base = { ...preset[mode] };
   const o = config.overrides ?? {};
   const hadDistinctPrimary = Boolean(preset[mode].primary && preset[mode].primary !== preset[mode].accent);
@@ -234,6 +262,17 @@ export function resolveThemePalette(config: ThemeConfig, mode: "light" | "dark")
   const heroAccent = base.heroAccent ?? base.accentBright;
   const brandMarkBg = base.brandMarkBg ?? base.accentSoft;
   const brandMarkFg = base.brandMarkFg ?? (contrastRatio(base.accent, brandMarkBg) >= 3.0 ? base.accent : pickContrastInk(brandMarkBg));
+  const customSidebarActive = !o.accent && !o.sidebar;
+  const sidebarActiveFg = (customSidebarActive && base.sidebarActiveFg)
+    ? base.sidebarActiveFg
+    : (contrastRatio(base.sidebarText, base.sidebarActive) >= 4.5 ? base.sidebarText : pickContrastInk(base.sidebarActive));
+  const sidebarActiveIcon = (customSidebarActive && base.sidebarActiveIcon)
+    ? base.sidebarActiveIcon
+    : (contrastRatio(base.accentBright, base.sidebarActive) >= 3.0
+      ? base.accentBright
+      : contrastRatio(base.accent, base.sidebarActive) >= 3.0
+        ? base.accent
+        : sidebarActiveFg);
 
   return {
     ...base,
@@ -245,6 +284,8 @@ export function resolveThemePalette(config: ThemeConfig, mode: "light" | "dark")
     heroAccent,
     brandMarkBg,
     brandMarkFg,
+    sidebarActiveFg,
+    sidebarActiveIcon,
   };
 }
 
@@ -259,6 +300,7 @@ export function resolveThemeVariables(config: ThemeConfig, mode: "light" | "dark
     "--brand-mark-bg":x.brandMarkBg, "--brand-mark-fg":x.brandMarkFg,
     "--success":x.success, "--success-soft":x.successSoft, "--warning":x.warning, "--warning-soft":x.warningSoft, "--danger":x.danger, "--danger-soft":x.dangerSoft,
     "--sidebar-bg":x.sidebar, "--sidebar-fg":x.sidebarText, "--sidebar-muted":x.sidebarMuted, "--sidebar-active-bg":x.sidebarActive,
+    "--sidebar-active-fg":x.sidebarActiveFg, "--sidebar-active-icon":x.sidebarActiveIcon,
     "--hero-bg":x.hero, "--hero-fg":x.heroText, "--hero-muted":x.heroMuted, "--hero-accent":x.heroAccent,
     "--hero-danger":mode === "dark" ? "#5a1d28" : "#6e2431",
     "--hero-warn":"#ffcf7b", "--hero-ok":"#77dbb6",

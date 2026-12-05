@@ -48,7 +48,7 @@ export function ThemeCenter({ value, onChange, onSave, saving }: { value: ThemeC
       </div>
 
       <aside className="theme-live-preview" style={{background:palette.background,color:palette.text,borderColor:palette.border}}>
-        <div className="theme-preview-sidebar" style={{background:palette.sidebar,color:palette.sidebarText}}><b>电研</b><i style={{background:palette.sidebarActive,color:palette.accent}}>总览</i><span>项目</span><span>科研</span><span>论文</span></div>
+        <div className="theme-preview-sidebar" style={{background:palette.sidebar,color:palette.sidebarText}}><b>电研</b><i style={{background:palette.sidebarActive,color:palette.sidebarActiveFg}}>总览</i><span>项目</span><span>科研</span><span>论文</span></div>
         <div className="theme-preview-main"><small style={{color:palette.text3}}>主题实时预览</small><h3>科研工作总览</h3><p style={{color:palette.text2}}>关键文字、正文、次级信息和强调色会同时反映在这里。</p><div className="theme-preview-cards"><i style={{background:palette.surface,borderColor:palette.border}}/><i style={{background:palette.surface,borderColor:palette.border}}/><i style={{background:palette.accent}}/></div><button type="button" style={{background:palette.primary,color:palette.primaryInk}}>新建记录</button></div>
       </aside>
     </div>

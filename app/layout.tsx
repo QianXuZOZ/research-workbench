@@ -18,7 +18,7 @@ const themeInitScript = `(() => {
     const mode = rawMode === "system" ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : rawMode;
     const root = document.documentElement;
     root.dataset.theme = mode;
-    root.dataset.themePreset = (cfg && typeof cfg.preset === "string" && cfg.preset) || "signal";
+    root.dataset.themePreset = (cfg && typeof cfg.preset === "string" && cfg.preset) || "paper-ink";
     const varsRaw = localStorage.getItem("research-workbench-theme-vars");
     if (varsRaw) {
       const vars = JSON.parse(varsRaw);
