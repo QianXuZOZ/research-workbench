@@ -33,6 +33,13 @@ const nextConfig: NextConfig = {
           { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
         ],
       },
+      {
+        source: "/oauth/authorize",
+        headers: [
+          // Chromium also checks form-action on the consent POST's 303 redirect.
+          { key: "Content-Security-Policy", value: cspHeader.replace("form-action 'self'", "form-action 'self' https://chatgpt.com") },
+        ],
+      },
     ];
   },
 };
