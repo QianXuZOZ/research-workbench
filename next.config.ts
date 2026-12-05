@@ -15,6 +15,8 @@ const cspHeader = [
   "frame-ancestors 'none'",
 ].join("; ");
 
+const oauthCspHeader = cspHeader.replace("form-action 'self'", "form-action 'self' https://chatgpt.com");
+
 const attachmentCspHeader = [
   "default-src 'none'",
   "style-src 'unsafe-inline'",
@@ -40,6 +42,19 @@ const nextConfig: NextConfig = {
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
           { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+        ],
+      },
+      {
+        source: "/oauth/authorize",
+        headers: [
+          // Chromium also checks form-action on the consent POST's 303 redirect.
+          { key: "Content-Security-Policy", value: oauthCspHeader },
+        ],
+      },
+      {
+        source: "/api/oauth/authorize",
+        headers: [
+          { key: "Content-Security-Policy", value: oauthCspHeader },
         ],
       },
       {

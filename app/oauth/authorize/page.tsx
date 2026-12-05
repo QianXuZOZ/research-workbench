@@ -55,6 +55,9 @@ export default async function OAuthAuthorizePage({ searchParams }: { searchParam
       <div className="oauth-copy"><h1>允许 ChatGPT 访问这个工作台？</h1><p>授权后，ChatGPT 可以通过 MCP 在你的 Research Workbench 中读取或执行你允许的操作。</p></div>
       <div className="oauth-account"><span>当前管理员</span><strong>{session.email}</strong></div>
       <div className="oauth-permissions"><strong>本次请求的权限</strong>{request.scopes.map((scope)=><div key={scope}><ShieldCheck size={15}/><span>{scopeLabel(scope)}</span></div>)}</div>
+      {!request.scopes.includes("workbench.delete") ? (
+        <p className="oauth-note">提示：本次客户端未请求删除权限（workbench.delete）。如需授权删除操作，请在 ChatGPT 应用设置中刷新或重建应用后再重新连接。</p>
+      ) : null}
       <p className="oauth-note">访问令牌仅用于这个 MCP 资源；授权可通过失效 OAuth Token 或重新部署密钥来撤销。Codex 的固定 MCP Token 不受此授权影响。</p>
       <form method="post" action="/api/oauth/authorize" className="oauth-actions">
         <input type="hidden" name="csrf" value={session.csrfToken}/>

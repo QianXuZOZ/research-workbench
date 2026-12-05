@@ -254,4 +254,23 @@ describe("MCP OAuth 2.1 PKCE", () => {
       expect(authorizeMcpRequest(req, scopes).ok).toBe(true);
     }
   });
+
+  it("allows ChatGPT OAuth redirect in CSP form-action on authorize routes", async () => {
+    const { default: nextConfig } = await import("../next.config");
+    const rules = await nextConfig.headers!();
+    const defaultRule = rules.find((r) => r.source === "/((?!api/attachments/).*)");
+    const consentRule = rules.find((r) => r.source === "/oauth/authorize");
+    const consentApiRule = rules.find((r) => r.source === "/api/oauth/authorize");
+    const attachmentRule = rules.find((r) => r.source === "/api/attachments/:id");
+
+    const defaultCsp = defaultRule?.headers.find((h) => h.key === "Content-Security-Policy")?.value ?? "";
+    const consentCsp = consentRule?.headers.find((h) => h.key === "Content-Security-Policy")?.value ?? "";
+    const consentApiCsp = consentApiRule?.headers.find((h) => h.key === "Content-Security-Policy")?.value ?? "";
+    const attachmentCsp = attachmentRule?.headers.find((h) => h.key === "Content-Security-Policy")?.value ?? "";
+
+    expect(defaultCsp).toContain("form-action 'self'");
+    expect(consentCsp).toContain("form-action 'self' https://chatgpt.com");
+    expect(consentApiCsp).toContain("form-action 'self' https://chatgpt.com");
+    expect(attachmentCsp).toContain("frame-ancestors 'self'");
+  });
 });
