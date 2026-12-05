@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import { sqlite } from "@/lib/db";
+import { buildPromotionSourceFilter, resolvePromotionStatusFilter } from "@/lib/promotion-filter";
 import { requireApiSession } from "@/lib/security";
 import { jsonError, nowIso } from "@/lib/utils";
 
@@ -19,7 +20,14 @@ export async function POST(request: NextRequest) {
   const parsed = schema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return jsonError("请检查指标内容", 400, "VALIDATION_ERROR");
   const id = crypto.randomUUID(); const now = nowIso(); const d = parsed.data;
+  const normalizedFilter = d.sourceType === "manual"
+    ? null
+    : buildPromotionSourceFilter(
+      d.sourceType,
+      resolvePromotionStatusFilter(d.sourceType, d.sourceFilter).formValue,
+      d.sourceFilter,
+    );
   sqlite.prepare(`INSERT INTO promotion_metrics (id,cycle_id,category,name,metric_type,source_type,source_filter,target_value,manual_value,weight,required,evidence_notes,created_at,updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, d.cycleId, d.category, d.name, d.metricType, d.sourceType, d.sourceFilter ? JSON.stringify(d.sourceFilter) : null, d.targetValue, d.manualValue, d.weight, d.required ? 1 : 0, d.evidenceNotes || null, now, now);
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, d.cycleId, d.category, d.name, d.metricType, d.sourceType, normalizedFilter ? JSON.stringify(normalizedFilter) : null, d.targetValue, d.manualValue, d.weight, d.required ? 1 : 0, d.evidenceNotes || null, now, now);
   return Response.json({ id }, { status: 201 });
 }

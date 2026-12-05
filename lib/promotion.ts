@@ -1,4 +1,9 @@
 import { sqlite } from "@/lib/db";
+import {
+  getInProgressStatusesForMetric,
+  parseSourceFilter,
+  resolvePromotionStatusFilter,
+} from "@/lib/promotion-filter";
 import { resolveEntityTitle } from "@/lib/services/links";
 import { clamp } from "@/lib/utils";
 
@@ -12,32 +17,38 @@ const allowedFields: Record<string, string[]> = {
   growth: ["current_value", "target_value"],
 };
 
-function dateExpressionFor(sourceType: string, statusFilter?: string): string {
+function dateExpressionFor(sourceType: string, statuses: string[] | null): string {
+  const isExact = (target: string) => statuses?.length === 1 && statuses[0] === target;
+  const isSubsetOf = (allowed: string[]) => Boolean(statuses?.length) && statuses!.every((s) => allowed.includes(s));
+
   if (sourceType === "projects") {
-    return statusFilter === "completed"
+    return isExact("completed")
       ? "completed_at"
       : "COALESCE(completed_at, start_date, substr(created_at, 1, 10))";
   }
   if (sourceType === "papers") {
-    if (statusFilter === "published") {
+    if (isExact("published")) {
       return "COALESCE(published_at, CASE WHEN year IS NOT NULL THEN printf('%04d-01-01', year) END)";
     }
-    if (statusFilter === "accepted") return "COALESCE(accepted_at, published_at)";
-    if (statusFilter === "submitted" || statusFilter === "revision") {
+    if (isExact("accepted")) return "COALESCE(accepted_at, published_at)";
+    if (isSubsetOf(["accepted", "published"])) {
+      return "CASE WHEN status = 'published' THEN COALESCE(published_at, CASE WHEN year IS NOT NULL THEN printf('%04d-01-01', year) END) ELSE COALESCE(accepted_at, published_at, CASE WHEN year IS NOT NULL THEN printf('%04d-01-01', year) END) END";
+    }
+    if (isSubsetOf(["submitted", "revision"])) {
       return "COALESCE(submitted_at, substr(created_at, 1, 10))";
     }
     return "COALESCE(published_at, accepted_at, submitted_at, substr(created_at, 1, 10))";
   }
   if (sourceType === "patents") {
-    if (statusFilter === "granted") return "granted_at";
-    if (statusFilter === "published") return "COALESCE(published_at, filed_at)";
-    if (statusFilter === "filed" || statusFilter === "examining") {
+    if (isExact("granted")) return "granted_at";
+    if (isExact("published")) return "COALESCE(published_at, filed_at)";
+    if (isSubsetOf(["filed", "examining"])) {
       return "COALESCE(filed_at, substr(created_at, 1, 10))";
     }
     return "COALESCE(granted_at, published_at, filed_at, substr(created_at, 1, 10))";
   }
   if (sourceType === "growth") {
-    return statusFilter === "completed"
+    return isExact("completed")
       ? "completed_at"
       : "COALESCE(completed_at, started_at, substr(created_at, 1, 10))";
   }
@@ -46,18 +57,25 @@ function dateExpressionFor(sourceType: string, statusFilter?: string): string {
 
 export function computeMetric(metric: MetricRow, cycle?: MetricRow) {
   const sourceType = String(metric.source_type);
+  const filter = parseSourceFilter(metric.source_filter);
+  const resolved = resolvePromotionStatusFilter(sourceType, filter);
   let current = Number(metric.manual_value ?? 0);
-  let evidence: { id: string; type: string; title: string; date: string | null }[] = [];
+  let inProgressCount = 0;
+  let evidence: { id: string; type: string; title: string; status: string; date: string | null }[] = [];
 
   if (sourceTables[sourceType]) {
-    let filter: { status?: string; field?: string; category?: string } = {};
-    try { filter = metric.source_filter ? JSON.parse(String(metric.source_filter)) : {}; } catch { filter = {}; }
     const where = ["archived_at IS NULL"];
     const values: unknown[] = [];
-    if (filter.status) { where.push("status = ?"); values.push(filter.status); }
-    if (filter.category && ["projects", "growth"].includes(sourceType)) { where.push("category = ?"); values.push(filter.category); }
+    if (resolved.mode === "filtered" && resolved.statuses.length > 0) {
+      where.push(`status IN (${resolved.statuses.map(() => "?").join(", ")})`);
+      values.push(...resolved.statuses);
+    }
+    if (filter.category && ["projects", "growth"].includes(sourceType)) {
+      where.push("category = ?");
+      values.push(filter.category);
+    }
 
-    const dateExpr = dateExpressionFor(sourceType, filter.status);
+    const dateExpr = dateExpressionFor(sourceType, resolved.mode === "filtered" ? resolved.statuses : null);
     const startsAt = cycle?.starts_at ? String(cycle.starts_at) : null;
     const dueAt = cycle?.due_at ? String(cycle.due_at) : null;
     if (startsAt) { where.push(`(${dateExpr}) IS NOT NULL AND (${dateExpr}) >= ?`); values.push(startsAt); }
@@ -69,9 +87,24 @@ export function computeMetric(metric: MetricRow, cycle?: MetricRow) {
     } else {
       current = Number((sqlite.prepare(`SELECT COUNT(*) AS value FROM ${sourceTables[sourceType]} WHERE ${where.join(" AND ")}`).get(...values) as { value: number }).value);
     }
-    const rows = sqlite.prepare(`SELECT id, title, (${dateExpr}) AS date FROM ${sourceTables[sourceType]} WHERE ${where.join(" AND ")} ORDER BY (${dateExpr}) DESC, updated_at DESC LIMIT 100`)
-      .all(...values) as { id: string; title: string; date: string | null }[];
+    const rows = sqlite.prepare(`SELECT id, title, status, (${dateExpr}) AS date FROM ${sourceTables[sourceType]} WHERE ${where.join(" AND ")} ORDER BY (${dateExpr}) DESC, updated_at DESC LIMIT 100`)
+      .all(...values) as { id: string; title: string; status: string; date: string | null }[];
     evidence = rows.map((row) => ({ ...row, type: sourceType }));
+
+    if (!cycle || cycle.status === "active" || cycle.status === "planning") {
+      const inProgressStatuses = getInProgressStatusesForMetric(sourceType, resolved);
+      if (inProgressStatuses.length > 0) {
+        const ipWhere = ["archived_at IS NULL", `status IN (${inProgressStatuses.map(() => "?").join(", ")})`];
+        const ipValues: unknown[] = [...inProgressStatuses];
+        if (filter.category && ["projects", "growth"].includes(sourceType)) {
+          ipWhere.push("category = ?");
+          ipValues.push(filter.category);
+        }
+        inProgressCount = Number(
+          (sqlite.prepare(`SELECT COUNT(*) AS value FROM ${sourceTables[sourceType]} WHERE ${ipWhere.join(" AND ")}`).get(...ipValues) as { value: number }).value,
+        );
+      }
+    }
   }
 
   const rawManual = metric.id
@@ -79,18 +112,29 @@ export function computeMetric(metric: MetricRow, cycle?: MetricRow) {
       .all(metric.id) as { id: string; entityType: string; entityId: string; note: string | null; createdAt: string }[])
     : [];
   const manualEvidence = rawManual.map((item) => {
-    const resolved = resolveEntityTitle(item.entityType, item.entityId);
+    const resolvedEntity = resolveEntityTitle(item.entityType, item.entityId);
     return {
       ...item,
-      title: resolved?.title ?? "记录已删除",
-      path: resolved?.path ?? null,
+      title: resolvedEntity?.title ?? "记录已删除",
+      path: resolvedEntity?.path ?? null,
     };
   });
 
   const target = Math.max(0, Number(metric.target_value ?? 0));
   const ratio = target === 0 ? 1 : clamp(current / target, 0, 1);
   const score = ratio * Number(metric.weight ?? 1);
-  return { current, target, ratio, score, met: current >= target, evidence, manualEvidence };
+  return {
+    current,
+    target,
+    ratio,
+    score,
+    met: current >= target,
+    filterLabel: resolved.label,
+    effectiveStatuses: resolved.mode === "filtered" ? resolved.statuses : null,
+    inProgressCount,
+    evidence,
+    manualEvidence,
+  };
 }
 
 export function getPromotionOverview() {

@@ -125,15 +125,27 @@ export function DashboardView({ initialData: data }: { initialData: DashboardDat
 
       <div className="dashboard-lower">
         <section className="promotion-snapshot">
-          <div className="section-row"><div><h2>{data.promotion?.title ?? "晋升指标"}</h2><p>{data.promotion ? "自动汇总当前证据" : "建立一个评审周期以查看差距"}</p></div><Link href="/promotion">打开指标看板 <ArrowUpRight size={15} /></Link></div>
+          <div className="section-row"><div><h2>{data.promotion?.title ?? "晋升指标"}</h2><p>{data.promotion ? "仅统计符合口径的成果证据" : "建立一个评审周期以查看差距"}</p></div><Link href="/promotion">打开指标看板 <ArrowUpRight size={15} /></Link></div>
           {data.promotion ? (
             <div className="metric-snapshot">
-              {data.promotion.metrics.slice(0, 4).map((metric) => (
-                <div key={String(metric.id)}>
-                  <div><strong>{String(metric.name)}</strong><span>{Number(metric.current)} / {Number(metric.target)}</span></div>
-                  <div className="progress-track"><i style={{ width: `${Math.round(Number(metric.ratio) * 100)}%` }} /></div>
-                </div>
-              ))}
+              {data.promotion.metrics.slice(0, 4).map((metric) => {
+                const sourceType = String(metric.source_type ?? "manual");
+                const filterLabel = typeof metric.filterLabel === "string" ? metric.filterLabel : "";
+                const inProgressCount = Number(metric.inProgressCount ?? 0);
+                return (
+                  <div key={String(metric.id)}>
+                    <div>
+                      <span className="metric-snapshot-title">
+                        <strong>{String(metric.name)}</strong>
+                        {sourceType !== "manual" && filterLabel && <em className="metric-scope-tag">{filterLabel}</em>}
+                      </span>
+                      <span>{Number(metric.current)} / {Number(metric.target)}</span>
+                    </div>
+                    <div className="progress-track"><i style={{ width: `${Math.round(Number(metric.ratio) * 100)}%` }} /></div>
+                    {inProgressCount > 0 && <p className="metric-snapshot-note">另有 {inProgressCount} 项进行中，未计入完成数</p>}
+                  </div>
+                );
+              })}
             </div>
           ) : <div className="inline-empty"><Award size={22} /><p>尚未设置晋升指标</p></div>}
         </section>

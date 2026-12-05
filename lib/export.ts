@@ -155,6 +155,7 @@ export function formatPromotionMarkdown(
       const manualEv = (metric.manualEvidence ?? []) as { title: string; entityType: string; note?: string | null }[];
       if (!autoEv.length && !manualEv.length && !metric.evidence_notes) continue;
       lines.push(`#### ${metric.name}（${metric.current} / ${metric.target}）`);
+      if (metric.source_type !== "manual" && metric.filterLabel) lines.push(`- 统计口径：${metric.filterLabel}`);
       if (metric.evidence_notes) lines.push(`- 补充说明：${metric.evidence_notes}`);
       for (const ev of autoEv) {
         lines.push(`- [自动匹配] ${ev.title}${ev.date ? `（${ev.date}）` : ""}`);

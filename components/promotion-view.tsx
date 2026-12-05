@@ -4,11 +4,17 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { AlertCircle, Archive, Award, Check, CheckCircle2, ChevronDown, ChevronUp, Download, Link2, Pencil, Plus, RefreshCw, Scale, ShieldAlert, Target, Trash2, X } from "lucide-react";
 import { apiFetch, formatDate } from "@/lib/client-api";
-import { moduleLabels, modules, promotionSourceLabels } from "@/lib/module-config";
+import { moduleLabels, modules, promotionSourceLabels, getStatusLabel } from "@/lib/module-config";
+import {
+  buildPromotionSourceFilter,
+  DEFAULT_PROMOTION_STATUS,
+  getPromotionStatusOptions,
+  resolvePromotionStatusFilter,
+} from "@/lib/promotion-filter";
 import { PageHeader } from "@/components/page-header";
 import { EmptyState } from "@/components/empty-state";
 
-type AutoEvidence = { id: string; type: string; title: string; date: string | null };
+type AutoEvidence = { id: string; type: string; title: string; status?: string; date: string | null };
 type ManualEvidence = { id: string; entityType: string; entityId: string; title: string; path: string | null; note: string | null; createdAt: string };
 type Metric = {
   id: string;
@@ -27,6 +33,9 @@ type Metric = {
   target: number;
   ratio: number;
   met: boolean;
+  filterLabel?: string;
+  effectiveStatuses?: string[] | null;
+  inProgressCount?: number;
   evidence: AutoEvidence[];
   manualEvidence: ManualEvidence[];
 };
@@ -145,13 +154,7 @@ export function PromotionView() {
   }
 
   function openEditMetric(item: Metric) {
-    let statusFilter = "";
-    try {
-      const parsed = item.source_filter ? (JSON.parse(item.source_filter) as { status?: string }) : {};
-      statusFilter = parsed.status ?? "";
-    } catch {
-      statusFilter = "";
-    }
+    const statusFilter = resolvePromotionStatusFilter(item.source_type, item.source_filter).formValue;
     setEditingMetric(item);
     setActiveCycle(item.cycle_id);
     setMetric({
@@ -223,7 +226,11 @@ export function PromotionView() {
         manualValue: Number(metric.manualValue),
         weight: Number(metric.weight),
         required: metric.required,
-        sourceFilter: metric.statusFilter ? { status: metric.statusFilter } : null,
+        sourceFilter: buildPromotionSourceFilter(
+          metric.sourceType,
+          metric.statusFilter,
+          editingMetric && editingMetric.source_type === metric.sourceType ? editingMetric.source_filter : undefined,
+        ),
         evidenceNotes: metric.evidenceNotes || null,
       };
       await apiFetch(editingMetric ? `/api/promotion/metrics/${editingMetric.id}` : "/api/promotion/metrics", {
@@ -366,7 +373,9 @@ export function PromotionView() {
                             <strong>{m.name}</strong>
                             <small>
                               {m.category} · {promotionSourceLabels[m.source_type] ?? m.source_type}
+                              {m.source_type !== "manual" && m.filterLabel ? `（${m.filterLabel}）` : ""}
                               {m.required ? " · 必达" : ""} · {totalEvidence} 条证据
+                              {Number(m.inProgressCount ?? 0) > 0 ? ` · 另有 ${m.inProgressCount} 项进行中未计入` : ""}
                             </small>
                           </div>
                         </div>
@@ -415,7 +424,7 @@ export function PromotionView() {
                                   {m.evidence.map((ev) => (
                                     <li key={ev.id}>
                                       <Link href={`/${ev.type}/${ev.id}`}>{ev.title}</Link>
-                                      <small>{ev.date ? formatDate(ev.date) : "未设日期"}</small>
+                                      <small>{ev.status ? `${getStatusLabel(ev.type, ev.status)} · ` : ""}{ev.date ? formatDate(ev.date) : "未设日期"}</small>
                                     </li>
                                   ))}
                                 </ul>
@@ -519,7 +528,17 @@ export function PromotionView() {
                 <label><span>指标名称<b>*</b></span><input value={metric.name} onChange={(e) => setMetric({ ...metric, name: e.target.value })} required /></label>
                 <label>
                   <span>数据来源</span>
-                  <select value={metric.sourceType} onChange={(e) => setMetric({ ...metric, sourceType: e.target.value })}>
+                  <select
+                    value={metric.sourceType}
+                    onChange={(e) => {
+                      const nextType = e.target.value;
+                      setMetric({
+                        ...metric,
+                        sourceType: nextType,
+                        statusFilter: DEFAULT_PROMOTION_STATUS[nextType] ?? "",
+                      });
+                    }}
+                  >
                     <option value="manual">手工记录</option>
                     <option value="papers">论文成果</option>
                     <option value="projects">项目管理</option>
@@ -527,7 +546,20 @@ export function PromotionView() {
                     <option value="growth">个人成长</option>
                   </select>
                 </label>
-                <label><span>状态筛选</span><input value={metric.statusFilter} onChange={(e) => setMetric({ ...metric, statusFilter: e.target.value })} placeholder="如 published，可留空" /></label>
+                <label>
+                  <span>统计口径</span>
+                  {metric.sourceType === "manual" ? (
+                    <select value="" disabled>
+                      <option value="">手工维护（无需筛选）</option>
+                    </select>
+                  ) : (
+                    <select value={metric.statusFilter} onChange={(e) => setMetric({ ...metric, statusFilter: e.target.value })}>
+                      {getPromotionStatusOptions(metric.sourceType, metric.statusFilter).map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </select>
+                  )}
+                </label>
                 <label><span>目标值</span><input type="number" min="0" step="any" value={metric.targetValue} onChange={(e) => setMetric({ ...metric, targetValue: e.target.value })} /></label>
                 <label><span>当前值</span><input type="number" min="0" step="any" value={metric.manualValue} onChange={(e) => setMetric({ ...metric, manualValue: e.target.value })} disabled={metric.sourceType !== "manual"} /></label>
                 <label><span>权重</span><input type="number" min="0" step="0.1" value={metric.weight} onChange={(e) => setMetric({ ...metric, weight: e.target.value })} /></label>

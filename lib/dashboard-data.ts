@@ -299,9 +299,9 @@ export function getDashboardData(timezone = getAppTimeZone()): DashboardData {
   const paperStats = sqlite.prepare("SELECT status, COUNT(*) count FROM papers WHERE archived_at IS NULL GROUP BY status").all() as DashboardData["paperStats"];
   const patentStats = sqlite.prepare("SELECT status, COUNT(*) count FROM patents WHERE archived_at IS NULL GROUP BY status").all() as DashboardData["patentStats"];
   const outputs = {
-    papers: (sqlite.prepare("SELECT COUNT(*) count FROM papers WHERE archived_at IS NULL AND ((published_at IS NOT NULL AND substr(published_at,1,4) = ?) OR (published_at IS NULL AND status='published' AND year = ?))").get(String(year), year) as { count: number }).count,
-    patents: (sqlite.prepare("SELECT COUNT(*) count FROM patents WHERE archived_at IS NULL AND granted_at IS NOT NULL AND substr(granted_at,1,4) = ?").get(String(year)) as { count: number }).count,
-    completedProjects: (sqlite.prepare("SELECT COUNT(*) count FROM projects WHERE archived_at IS NULL AND completed_at IS NOT NULL AND substr(completed_at,1,4) = ?").get(String(year)) as { count: number }).count,
+    papers: (sqlite.prepare("SELECT COUNT(*) count FROM papers WHERE archived_at IS NULL AND status = 'published' AND ((published_at IS NOT NULL AND substr(published_at,1,4) = ?) OR (published_at IS NULL AND year = ?))").get(String(year), year) as { count: number }).count,
+    patents: (sqlite.prepare("SELECT COUNT(*) count FROM patents WHERE archived_at IS NULL AND status = 'granted' AND granted_at IS NOT NULL AND substr(granted_at,1,4) = ?").get(String(year)) as { count: number }).count,
+    completedProjects: (sqlite.prepare("SELECT COUNT(*) count FROM projects WHERE archived_at IS NULL AND status = 'completed' AND completed_at IS NOT NULL AND substr(completed_at,1,4) = ?").get(String(year)) as { count: number }).count,
   };
   const riskyProjects = sqlite.prepare("SELECT id,title,risk,progress,end_date FROM projects WHERE archived_at IS NULL AND status IN ('planning','active','paused') AND (risk != 'normal' OR (end_date IS NOT NULL AND end_date <= ?)) ORDER BY CASE risk WHEN 'high' THEN 0 WHEN 'watch' THEN 1 ELSE 2 END, end_date LIMIT 5").all(weekEnd) as Record<string, unknown>[];
   const activity = sqlite.prepare("SELECT * FROM activity_logs WHERE action NOT IN ('login', 'login_failed') ORDER BY created_at DESC LIMIT 8").all() as Record<string, unknown>[];
