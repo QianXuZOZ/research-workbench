@@ -100,11 +100,16 @@ export function getPromotionOverview() {
     const computed: Array<MetricRow & ReturnType<typeof computeMetric>> = metrics.map((metric) => ({ ...metric, ...computeMetric(metric, cycle) }));
     const totalWeight = computed.reduce((sum, metric) => sum + Number(metric.weight), 0);
     const earned = computed.reduce((sum, metric) => sum + metric.score, 0);
-    return {
+    const result: MetricRow & {
+      metrics: typeof computed;
+      progress: number;
+      requiredGaps: number;
+    } = {
       ...cycle,
       metrics: computed,
       progress: totalWeight ? Math.round((earned / totalWeight) * 100) : 0,
       requiredGaps: computed.filter((metric) => Boolean(metric.required) && !metric.met).length,
     };
+    return result;
   });
 }

@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Archive, ArchiveRestore, BookUp2, CheckSquare2, ChevronLeft, ChevronRight, FilePlus2, FolderKanban, Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { Archive, ArchiveRestore, BookUp2, CheckSquare2, ChevronLeft, ChevronRight, Download, FilePlus2, FolderKanban, GitCompareArrows, LoaderCircle, Pencil, Plus, Search, Sparkles, Trash2, X } from "lucide-react";
 import { apiFetch, formatDate } from "@/lib/client-api";
 import { FieldConfig, ModuleConfig, getStatusLabel } from "@/lib/module-config";
 import { PageHeader } from "@/components/page-header";
 import { EmptyState } from "@/components/empty-state";
 import { BibtexImport } from "@/components/bibtex-import";
+import { RunsCompareModal } from "@/components/runs-compare-modal";
 
 type Item = Record<string, unknown> & { id: string; title: string };
 
@@ -31,6 +32,10 @@ export function ModuleView({ config, initialItems, initialTotal }: { config: Mod
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
   const [importOpen, setImportOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [lookupQuery, setLookupQuery] = useState("");
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupNotice, setLookupNotice] = useState("");
   const [relationOptions, setRelationOptions] = useState<Record<string, Item[]>>({});
   const initialLoadSkipped = useRef(false);
 
@@ -82,6 +87,8 @@ export function ModuleView({ config, initialItems, initialTotal }: { config: Mod
     setEditing(null);
     setForm({ ...initialForm(config), ...overrides });
     setFormError("");
+    setLookupQuery("");
+    setLookupNotice("");
     setSheetOpen(true);
   }
 
@@ -90,7 +97,47 @@ export function ModuleView({ config, initialItems, initialTotal }: { config: Mod
     setEditing(item);
     setForm(Object.fromEntries(config.fields.map((field) => [field.key, item[field.key] == null ? "" : String(item[field.key])])));
     setFormError("");
+    setLookupQuery("");
+    setLookupNotice("");
     setSheetOpen(true);
+  }
+
+  async function runLookup() {
+    if (!lookupQuery.trim()) return;
+    setLookupBusy(true);
+    setLookupNotice("");
+    setFormError("");
+    try {
+      const res = await apiFetch<{
+        source: "crossref" | "arxiv";
+        item: Record<string, string | number | null>;
+        duplicateId: string | null;
+        duplicateArchived: boolean;
+      }>("/api/literature/lookup", {
+        method: "POST",
+        body: JSON.stringify({ query: lookupQuery.trim() }),
+      });
+      const fieldKeys = new Set(config.fields.map((f) => f.key));
+      setForm((prev) => {
+        const next = { ...prev };
+        for (const [key, val] of Object.entries(res.item)) {
+          if (!fieldKeys.has(key) || val == null || val === "") continue;
+          next[key] = String(val);
+        }
+        return next;
+      });
+      const srcName = res.source === "crossref" ? "Crossref" : "arXiv";
+      const dupText = res.duplicateId
+        ? res.duplicateArchived
+          ? "（提示：文献库中已存在同条已归档记录）"
+          : "（提示：文献库中已存在同条记录）"
+        : "";
+      setLookupNotice(`已从 ${srcName} 自动填充元数据${dupText}`);
+    } catch (e) {
+      setFormError(e instanceof Error ? e.message : "元数据检索失败");
+    } finally {
+      setLookupBusy(false);
+    }
   }
 
   function relationItems(field: FieldConfig) {
@@ -236,6 +283,14 @@ export function ModuleView({ config, initialItems, initialTotal }: { config: Mod
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
+  function exportHref(format: "csv" | "bibtex") {
+    const params = new URLSearchParams({ format });
+    if (query) params.set("q", query);
+    if (status) params.set("status", status);
+    if (archived) params.set("archived", "true");
+    return `/api/records/${config.type}/export?${params.toString()}`;
+  }
+
   return (
     <div className="module-page">
       <PageHeader
@@ -244,6 +299,10 @@ export function ModuleView({ config, initialItems, initialTotal }: { config: Mod
         actions={
           <>
             {config.type === "literature" && <button className="button secondary" onClick={() => setImportOpen(true)}><BookUp2 size={16} />导入 BibTeX</button>}
+            {(config.type === "literature" || config.type === "papers") && (
+              <a className="button secondary" href={exportHref("bibtex")}><Download size={15} />导出 BibTeX</a>
+            )}
+            <a className="button secondary" href={exportHref("csv")}><Download size={15} />导出 CSV</a>
             <button className="button primary" onClick={() => openCreate()}><Plus size={16} />{config.addLabel}</button>
           </>
         }
@@ -261,6 +320,11 @@ export function ModuleView({ config, initialItems, initialTotal }: { config: Mod
           {archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}
           {archived ? "查看当前" : "查看归档"}
         </button>
+        {config.type === "runs" && selected.size >= 2 && (
+          <button className="button secondary" onClick={() => setCompareOpen(true)}>
+            <GitCompareArrows size={16} />对比所选运行 ({selected.size})
+          </button>
+        )}
         {selected.size > 0 && !archived && <button className="button danger-subtle" onClick={batchArchive}><Archive size={16} />归档 {selected.size} 项</button>}
       </div>
 
@@ -399,6 +463,29 @@ export function ModuleView({ config, initialItems, initialTotal }: { config: Mod
               <button className="icon-button" onClick={() => setSheetOpen(false)} aria-label="关闭"><X size={20} /></button>
             </header>
             <form onSubmit={save}>
+              {(config.type === "literature" || config.type === "papers") && (
+                <div className="lookup-bar">
+                  <div>
+                    <input
+                      type="text"
+                      value={lookupQuery}
+                      onChange={(e) => setLookupQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void runLookup();
+                        }
+                      }}
+                      placeholder="输入 DOI（如 10.1109/...）或 arXiv 编号（如 2401.12345）一键填充"
+                    />
+                    <button type="button" className="button secondary" disabled={lookupBusy || !lookupQuery.trim()} onClick={() => void runLookup()}>
+                      {lookupBusy ? <LoaderCircle className="spin" size={15} /> : <Sparkles size={15} />}
+                      {lookupBusy ? "检索中…" : "自动填充"}
+                    </button>
+                  </div>
+                  {lookupNotice && <p className="form-success" role="status">{lookupNotice}</p>}
+                </div>
+              )}
               <div className="form-grid">
                 {config.fields.map((field) => (
                   <label key={field.key} className={field.wide ? "wide" : ""}>
@@ -436,6 +523,13 @@ export function ModuleView({ config, initialItems, initialTotal }: { config: Mod
       )}
 
       {config.type === "literature" && <BibtexImport open={importOpen} onClose={() => setImportOpen(false)} onImported={load} />}
+      {config.type === "runs" && (
+        <RunsCompareModal
+          open={compareOpen}
+          runs={items.filter((item) => selected.has(item.id))}
+          onClose={() => setCompareOpen(false)}
+        />
+      )}
     </div>
   );
 }

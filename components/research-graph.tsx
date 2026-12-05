@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, Beaker, Boxes, FlaskConical, Lightbulb, Network, PackageSearch, Plus, X } from "lucide-react";
+import { ArrowRight, Beaker, Boxes, ChevronDown, ChevronUp, FlaskConical, Lightbulb, Network, PackageSearch, Plus, Search, X } from "lucide-react";
 import { apiFetch } from "@/lib/client-api";
 import { getStatusLabel } from "@/lib/module-config";
 
@@ -16,11 +16,15 @@ type GraphData = {
 };
 
 const icons = { questions: Lightbulb, hypotheses: Network, experiments: FlaskConical, runs: Beaker, findings: Boxes, artifacts: PackageSearch } as const;
+const DEFAULT_STAGE_LIMIT = 8;
 
 export function ResearchGraph() {
   const [data, setData] = useState<GraphData | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
+  const [expandedStages, setExpandedStages] = useState<Record<string, boolean>>({});
+  const [expandAll, setExpandAll] = useState(false);
+  const [nodeQuery, setNodeQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -34,6 +38,7 @@ export function ResearchGraph() {
         if (cancelled) return;
         setData(next);
         setFocusedNodeId(null);
+        setExpandedStages({});
         setLoading(false);
       })
       .catch((e) => {
@@ -77,6 +82,8 @@ export function ResearchGraph() {
   const graph: GraphData = data ?? { projects: [], project: null, stages: [], edges: [] };
   const project = graph.project;
   const firstExperimentId = graph.stages.find((stage) => stage.key === "experiments")?.items[0]?.id;
+  const normalizedQuery = nodeQuery.trim().toLowerCase();
+  const hasCollapsible = graph.stages.some((stage) => stage.items.length > DEFAULT_STAGE_LIMIT);
 
   return (
     <div className="research-chain-wrap">
@@ -93,10 +100,31 @@ export function ResearchGraph() {
           </select>
         </div>
         {project && (
-          <div className="research-project-meta">
-            <span className={`status-badge status-${project.status}`}>{getStatusLabel("projects", project.status)}</span>
-            <strong>{project.progress ?? 0}%</strong><span>项目进度</span>
-            <strong>{total}</strong><span>科研过程记录</span>
+          <div className="research-chain-controls">
+            <div className="filter-search graph-filter-input">
+              <Search size={15} />
+              <input
+                value={nodeQuery}
+                onChange={(e) => setNodeQuery(e.target.value)}
+                placeholder="筛选研究链节点标题…"
+                aria-label="筛选研究链节点"
+              />
+            </div>
+            {hasCollapsible && (
+              <button
+                type="button"
+                className={`button toggle ${expandAll ? "active" : ""}`}
+                onClick={() => setExpandAll((v) => !v)}
+              >
+                {expandAll ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                {expandAll ? "折叠超长阶段" : "展开全部节点"}
+              </button>
+            )}
+            <div className="research-project-meta">
+              <span className={`status-badge status-${project.status}`}>{getStatusLabel("projects", project.status)}</span>
+              <strong>{project.progress ?? 0}%</strong><span>项目进度</span>
+              <strong>{total}</strong><span>科研过程记录</span>
+            </div>
           </div>
         )}
       </section>
@@ -131,15 +159,23 @@ export function ResearchGraph() {
               const addHref = stage.key === "runs"
                 ? (firstExperimentId ? `/runs?new=1&experimentId=${firstExperimentId}` : "/runs?new=1")
                 : `${stage.path}?new=1&projectId=${project.id}`;
+              const filteredItems = normalizedQuery
+                ? stage.items.filter((item) => item.title.toLowerCase().includes(normalizedQuery))
+                : stage.items;
+              const autoShowAll = expandAll || Boolean(expandedStages[stage.key]) || Boolean(focusedNodeId) || Boolean(normalizedQuery);
+              const visibleItems = autoShowAll ? filteredItems : filteredItems.slice(0, DEFAULT_STAGE_LIMIT);
+              const hiddenCount = filteredItems.length - visibleItems.length;
+              const canCollapseStage = !expandAll && !focusedNodeId && !normalizedQuery && Boolean(expandedStages[stage.key]) && filteredItems.length > DEFAULT_STAGE_LIMIT;
+
               return (
                 <div className="research-chain-stage" key={stage.key}>
                   <header>
                     <span><Icon size={18} /></span>
-                    <div><strong>{stage.label}</strong><small>{stage.items.length} 项</small></div>
+                    <div><strong>{stage.label}</strong><small>{filteredItems.length} 项</small></div>
                     <Link href={stage.path}>全部</Link>
                   </header>
                   <div className="research-chain-nodes">
-                    {stage.items.length ? stage.items.slice(0, 8).map((item) => {
+                    {visibleItems.length ? visibleItems.map((item) => {
                       const isFocused = focusedNodeId === item.id;
                       const isConnected = connectedNodes ? connectedNodes.has(item.id) : false;
                       const cls = [
@@ -164,7 +200,25 @@ export function ResearchGraph() {
                           </button>
                         </div>
                       );
-                    }) : <div className="research-stage-empty">暂无记录</div>}
+                    }) : <div className="research-stage-empty">{normalizedQuery ? "无匹配节点" : "暂无记录"}</div>}
+                    {hiddenCount > 0 && (
+                      <button
+                        type="button"
+                        className="research-stage-more"
+                        onClick={() => setExpandedStages((prev) => ({ ...prev, [stage.key]: true }))}
+                      >
+                        <ChevronDown size={13} />展开其余 {hiddenCount} 项
+                      </button>
+                    )}
+                    {canCollapseStage && (
+                      <button
+                        type="button"
+                        className="research-stage-more"
+                        onClick={() => setExpandedStages((prev) => ({ ...prev, [stage.key]: false }))}
+                      >
+                        <ChevronUp size={13} />收起部分节点
+                      </button>
+                    )}
                   </div>
                   <Link className="research-stage-add" href={addHref}><Plus size={14} />新增</Link>
                   {index < graph.stages.length - 1 && <span className="research-chain-arrow" aria-hidden="true"><ArrowRight size={18} /></span>}

@@ -3,20 +3,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Archive, ArchiveRestore, ArrowLeft, Check, CheckSquare2, Download, FileArchive, History, Link2, LoaderCircle, Paperclip, Pencil, Plus, RotateCcw, Trash2, UploadCloud, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, Check, CheckSquare2, Download, Eye, FileArchive, GitCompareArrows, History, Link2, LoaderCircle, Paperclip, Pencil, Plus, RotateCcw, Trash2, UploadCloud, X } from "lucide-react";
 import { apiFetch, formatBytes, formatDate } from "@/lib/client-api";
 import { FieldConfig, ModuleConfig, getStatusLabel, moduleLabels, modules, taskPriorityLabel } from "@/lib/module-config";
+import { MarkdownContent } from "@/components/markdown-content";
+import { RunsCompareModal } from "@/components/runs-compare-modal";
 
 type Revision = { id: string; actor: string; snapshot: string; createdAt: string };
 type ParentSummary = { id: string; type: string; title: string };
+type Attachment = { id: string; originalName: string; mimeType: string; size: number; label: string | null; createdAt: string };
 type Detail = {
   item: Record<string, unknown>;
   tasks: Record<string, unknown>[];
   revisions: Revision[];
-  attachments: { id: string; originalName: string; mimeType: string; size: number; label: string | null; createdAt: string }[];
+  attachments: Attachment[];
   links: Record<string, unknown>[];
   parentSummaries?: Record<string, ParentSummary>;
+  experimentRuns?: Record<string, unknown>[];
 };
+
+const PREVIEWABLE_MIMES = new Set(["application/pdf", "image/png", "image/jpeg", "image/webp"]);
 
 export function RecordDetail({ config, id, initialData }: { config: ModuleConfig; id: string; initialData: Detail }) {
   const router = useRouter();
@@ -35,8 +41,11 @@ export function RecordDetail({ config, id, initialData }: { config: ModuleConfig
   const [editOpen, setEditOpen] = useState(false);
   const [form, setForm] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState("");
+  const [formPreviewMode, setFormPreviewMode] = useState(false);
   const [relationOptions, setRelationOptions] = useState<Record<string, Record<string, unknown>[]>>({});
   const [selectedRevision, setSelectedRevision] = useState<Revision | null>(null);
+  const [previewAttachment, setPreviewAttachment] = useState<Attachment | null>(null);
+  const [compareRunsOpen, setCompareRunsOpen] = useState(false);
 
   const relationFields = useMemo(() => config.fields.filter((field) => field.relation), [config.fields]);
 
@@ -86,13 +95,16 @@ export function RecordDetail({ config, id, initialData }: { config: ModuleConfig
   }, [editOpen, relationFields]);
 
   useEffect(() => {
-    if (!editOpen) return;
+    if (!editOpen && !previewAttachment) return;
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") setEditOpen(false);
+      if (event.key === "Escape") {
+        setEditOpen(false);
+        setPreviewAttachment(null);
+      }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [editOpen]);
+  }, [editOpen, previewAttachment]);
 
   const visibleFields = useMemo(
     () => config.fields.filter((field) => data?.item[field.key] != null && String(data.item[field.key]) !== ""),
@@ -103,6 +115,7 @@ export function RecordDetail({ config, id, initialData }: { config: ModuleConfig
     if (!data) return;
     setForm(Object.fromEntries(config.fields.map((field) => [field.key, data.item[field.key] == null ? "" : String(data.item[field.key])])));
     setFormError("");
+    setFormPreviewMode(false);
     setEditOpen(true);
   }
 
@@ -335,7 +348,14 @@ export function RecordDetail({ config, id, initialData }: { config: ModuleConfig
             {Boolean(data.item.doi) && <span>DOI {String(data.item.doi)}</span>}
           </div>
           <h1>{String(data.item.title)}</h1>
-          <p>{String(data.item.summary ?? data.item.abstract ?? data.item.evidence ?? data.item.claim ?? "尚未补充摘要或说明。")}</p>
+          {data.item.summary || data.item.abstract || data.item.evidence || data.item.claim ? (
+            <MarkdownContent
+              className="detail-hero-md"
+              text={String(data.item.summary ?? data.item.abstract ?? data.item.evidence ?? data.item.claim)}
+            />
+          ) : (
+            <p>尚未补充摘要或说明。</p>
+          )}
         </div>
         <div className="detail-rail">
           <span>最后更新</span>
@@ -353,7 +373,7 @@ export function RecordDetail({ config, id, initialData }: { config: ModuleConfig
               {visibleFields.filter((field) => !["title", "summary", "abstract", "notes", "evidence"].includes(field.key)).map((field) => {
                 const parent = field.relation ? data.parentSummaries?.[field.key] : undefined;
                 return (
-                  <div key={field.key}>
+                  <div key={field.key} className={field.type === "textarea" ? "detail-field-wide" : ""}>
                     <dt>{field.label}</dt>
                     <dd>
                       {parent ? (
@@ -362,6 +382,8 @@ export function RecordDetail({ config, id, initialData }: { config: ModuleConfig
                         formatDate(String(data.item[field.key]))
                       ) : field.key === "status" ? (
                         getStatusLabel(config.type, String(data.item[field.key]))
+                      ) : field.type === "textarea" ? (
+                        <MarkdownContent text={String(data.item[field.key])} />
                       ) : (
                         String(data.item[field.key])
                       )}
@@ -371,9 +393,50 @@ export function RecordDetail({ config, id, initialData }: { config: ModuleConfig
               })}
             </dl>
             {Boolean(data.item.notes) && (
-              <div className="detail-notes"><h3>备注</h3><p>{String(data.item.notes)}</p></div>
+              <div className="detail-notes"><h3>备注</h3><MarkdownContent text={String(data.item.notes)} /></div>
             )}
           </section>
+
+          {config.type === "experiments" && (
+            <section className="detail-section">
+              <div className="section-row">
+                <div>
+                  <h2>实验运行与工况对比</h2>
+                  <p>已关联 {data.experimentRuns?.length ?? 0} 次运行记录，支持横向对照参数与结果。</p>
+                </div>
+                <div className="detail-actions">
+                  {(data.experimentRuns?.length ?? 0) >= 2 && (
+                    <button type="button" className="button secondary" onClick={() => setCompareRunsOpen(true)}>
+                      <GitCompareArrows size={15} />对比运行工况
+                    </button>
+                  )}
+                  <Link className="button secondary" href={`/runs?new=1&experimentId=${id}`}>
+                    <Plus size={15} />新建运行
+                  </Link>
+                </div>
+              </div>
+              {data.experimentRuns?.length ? (
+                <div className="experiment-runs-list">
+                  {data.experimentRuns.map((run) => (
+                    <Link key={String(run.id)} href={`/runs/${String(run.id)}`} className="experiment-run-row">
+                      <div>
+                        <strong>{String(run.title)}</strong>
+                        <small>
+                          {run.runAt ? formatDate(String(run.runAt)) : "未设日期"}
+                          {run.errorMetric != null ? ` · 误差 ${String(run.errorMetric)}` : ""}
+                        </small>
+                      </div>
+                      <span className={`status-badge status-${String(run.status ?? "planned")}`}>
+                        {getStatusLabel("runs", String(run.status ?? "planned"))}
+                      </span>
+                    </Link>
+                  ))}
+                </div>
+              ) : (
+                <p className="subtle-empty">该实验还没有关联运行记录，点击右上角即可添加。</p>
+              )}
+            </section>
+          )}
 
           <section className="detail-section">
             <div className="section-row"><div><h2>任务与节点</h2><p>这些事项会同步到统一任务中心</p></div></div>
@@ -415,6 +478,11 @@ export function RecordDetail({ config, id, initialData }: { config: ModuleConfig
                 <div key={file.id}>
                   <span><Paperclip size={16} /></span>
                   <div><strong>{file.originalName}</strong><small>{formatBytes(file.size)} · {formatDate(file.createdAt)}</small></div>
+                  {PREVIEWABLE_MIMES.has(file.mimeType) && (
+                    <button type="button" className="icon-button" onClick={() => setPreviewAttachment(file)} aria-label="在线预览" title="在线预览">
+                      <Eye size={16} />
+                    </button>
+                  )}
                   <a className="icon-button" href={`/api/attachments/${file.id}`} aria-label="下载"><Download size={16} /></a>
                   <button className="icon-button danger" onClick={() => removeAttachment(file.id)} aria-label="删除"><Trash2 size={15} /></button>
                 </div>
@@ -512,8 +580,13 @@ export function RecordDetail({ config, id, initialData }: { config: ModuleConfig
         <div className="sheet-scrim" onMouseDown={(e) => e.target === e.currentTarget && setEditOpen(false)}>
           <section className="sheet-panel record-sheet" role="dialog" aria-modal="true" aria-label={`编辑${config.singular}`}>
             <header>
-              <div><h2>编辑{config.singular}</h2><p>修改前的版本会自动保留。</p></div>
-              <button className="icon-button" onClick={() => setEditOpen(false)} aria-label="关闭"><X size={20} /></button>
+              <div><h2>编辑{config.singular}</h2><p>修改前的版本会自动保留；长文本字段支持 Markdown 与 LaTeX（$...$ / $$...$$）。</p></div>
+              <div className="detail-actions">
+                <button type="button" className="button ghost" onClick={() => setFormPreviewMode((v) => !v)}>
+                  {formPreviewMode ? "继续编辑" : "预览 Markdown"}
+                </button>
+                <button className="icon-button" onClick={() => setEditOpen(false)} aria-label="关闭"><X size={20} /></button>
+              </div>
             </header>
             <form onSubmit={saveEdit}>
               <div className="form-grid">
@@ -530,7 +603,13 @@ export function RecordDetail({ config, id, initialData }: { config: ModuleConfig
                         ))}
                       </select>
                     ) : field.type === "textarea" ? (
-                      <textarea value={form[field.key] ?? ""} onChange={(e) => updateFormField(field, e.target.value)} placeholder={field.placeholder} rows={4} required={field.required} />
+                      formPreviewMode ? (
+                        <div className="md-preview-box">
+                          {form[field.key]?.trim() ? <MarkdownContent text={form[field.key]} /> : <span className="subtle-empty">暂无内容</span>}
+                        </div>
+                      ) : (
+                        <textarea value={form[field.key] ?? ""} onChange={(e) => updateFormField(field, e.target.value)} placeholder={field.placeholder} rows={4} required={field.required} />
+                      )
                     ) : field.type === "select" ? (
                       <select value={form[field.key] ?? ""} onChange={(e) => updateFormField(field, e.target.value)}>
                         {!field.required && <option value="">未设置</option>}
@@ -550,6 +629,42 @@ export function RecordDetail({ config, id, initialData }: { config: ModuleConfig
             </form>
           </section>
         </div>
+      )}
+
+      {previewAttachment && (
+        <div className="sheet-scrim" onMouseDown={(e) => e.target === e.currentTarget && setPreviewAttachment(null)}>
+          <section className="sheet-panel preview-modal" role="dialog" aria-modal="true" aria-label={`预览 ${previewAttachment.originalName}`}>
+            <header>
+              <div>
+                <h2>{previewAttachment.originalName}</h2>
+                <p>{formatBytes(previewAttachment.size)} · {previewAttachment.mimeType}</p>
+              </div>
+              <div className="detail-actions">
+                <a className="button secondary" href={`/api/attachments/${previewAttachment.id}`}><Download size={15} />下载</a>
+                <button className="icon-button" onClick={() => setPreviewAttachment(null)} aria-label="关闭"><X size={20} /></button>
+              </div>
+            </header>
+            <div className="preview-stage">
+              {previewAttachment.mimeType.startsWith("image/") ? (
+                <img className="preview-image" src={`/api/attachments/${previewAttachment.id}?inline=1`} alt={previewAttachment.originalName} />
+              ) : (
+                <iframe
+                  className="preview-pdf"
+                  src={`/api/attachments/${previewAttachment.id}?inline=1`}
+                  title={previewAttachment.originalName}
+                />
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {config.type === "experiments" && data.experimentRuns && (
+        <RunsCompareModal
+          open={compareRunsOpen}
+          runs={data.experimentRuns}
+          onClose={() => setCompareRunsOpen(false)}
+        />
       )}
     </div>
   );

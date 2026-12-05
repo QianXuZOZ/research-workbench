@@ -49,10 +49,30 @@ export function getWorkbenchName() {
 
 export function getAllSettings(): AppSettings {
   const rows = sqlite.prepare("SELECT key,value FROM settings").all() as { key: string; value: string }[];
-  const merged = { ...DEFAULT_SETTINGS, ...Object.fromEntries(rows.map((row) => [row.key, row.value])) };
+  const raw = Object.fromEntries(rows.map((row) => [row.key, row.value]));
+  delete raw.calendarToken;
+  const merged = { ...DEFAULT_SETTINGS, ...raw };
   if (!isValidTimeZone(merged.timezone)) merged.timezone = DEFAULT_SETTINGS.timezone;
   if (!merged.workbenchName?.trim()) merged.workbenchName = DEFAULT_WORKBENCH_NAME;
   return merged;
+}
+
+export function getCalendarToken(): string | null {
+  const val = getAppSetting("calendarToken", "").trim();
+  return val || null;
+}
+
+export function rotateCalendarToken(): string {
+  const token = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "");
+  const now = nowIso();
+  sqlite.prepare(
+    "INSERT INTO settings (key,value,updated_at) VALUES ('calendarToken',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+  ).run(token, now);
+  return token;
+}
+
+export function revokeCalendarToken(): void {
+  sqlite.prepare("DELETE FROM settings WHERE key = 'calendarToken'").run();
 }
 
 export function getAppTimeZone(): string {

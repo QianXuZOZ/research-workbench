@@ -13,6 +13,7 @@ export type RecordDetailData = {
   attachments: { id: string; originalName: string; mimeType: string; size: number; label: string | null; createdAt: string }[];
   links: Record<string, unknown>[];
   parentSummaries: Record<string, { id: string; type: RecordType; title: string }>;
+  experimentRuns?: Record<string, unknown>[];
 };
 
 const relationFields: Partial<Record<RecordType, Record<string, RecordType>>> = {
@@ -54,7 +55,7 @@ export function listRecordPage(
   const query = options.query?.trim() ?? "";
   const status = options.status?.trim() ?? "";
   const archived = options.archived ?? false;
-  const limit = Math.min(200, Math.max(1, Math.trunc(options.limit ?? 100)));
+  const limit = Math.min(2000, Math.max(1, Math.trunc(options.limit ?? 100)));
   const offset = Math.max(0, Math.trunc(options.offset ?? 0));
   const where: string[] = [archived ? "archived_at IS NOT NULL" : "archived_at IS NULL"];
   const values: unknown[] = [];
@@ -116,6 +117,12 @@ export function getRecordDetailData(type: RecordType, id: string): RecordDetailD
     }
   }
 
+  const experimentRuns = type === "experiments"
+    ? (sqlite.prepare(
+      "SELECT * FROM experiment_runs WHERE experiment_id = ? AND archived_at IS NULL ORDER BY run_at DESC, updated_at DESC LIMIT 50",
+    ).all(id) as Record<string, unknown>[]).map((runRow) => fromDatabase("runs", runRow))
+    : undefined;
+
   return {
     item,
     tasks,
@@ -123,5 +130,6 @@ export function getRecordDetailData(type: RecordType, id: string): RecordDetailD
     links,
     revisions: listRevisions(type, id, 20),
     parentSummaries,
+    ...(experimentRuns ? { experimentRuns } : {}),
   };
 }

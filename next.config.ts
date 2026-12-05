@@ -8,10 +8,19 @@ const cspHeader = [
   "img-src 'self' blob: data:",
   "font-src 'self' data:",
   "connect-src 'self'",
+  "frame-src 'self'",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
   "frame-ancestors 'none'",
+].join("; ");
+
+const attachmentCspHeader = [
+  "default-src 'none'",
+  "style-src 'unsafe-inline'",
+  "img-src 'self'",
+  "object-src 'self'",
+  "frame-ancestors 'self'",
 ].join("; ");
 
 const nextConfig: NextConfig = {
@@ -23,7 +32,7 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
-        source: "/(.*)",
+        source: "/((?!api/attachments/).*)",
         headers: [
           { key: "Content-Security-Policy", value: cspHeader },
           { key: "X-Content-Type-Options", value: "nosniff" },
@@ -34,10 +43,12 @@ const nextConfig: NextConfig = {
         ],
       },
       {
-        source: "/oauth/authorize",
+        source: "/api/attachments/:id",
         headers: [
-          // Chromium also checks form-action on the consent POST's 303 redirect.
-          { key: "Content-Security-Policy", value: cspHeader.replace("form-action 'self'", "form-action 'self' https://chatgpt.com") },
+          { key: "Content-Security-Policy", value: attachmentCspHeader },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "X-Frame-Options", value: "SAMEORIGIN" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
         ],
       },
     ];

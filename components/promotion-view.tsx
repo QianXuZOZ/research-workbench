@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { AlertCircle, Archive, Award, Check, CheckCircle2, ChevronDown, ChevronUp, Link2, Pencil, Plus, RefreshCw, Scale, ShieldAlert, Target, Trash2, X } from "lucide-react";
+import { AlertCircle, Archive, Award, Check, CheckCircle2, ChevronDown, ChevronUp, Download, Link2, Pencil, Plus, RefreshCw, Scale, ShieldAlert, Target, Trash2, X } from "lucide-react";
 import { apiFetch, formatDate } from "@/lib/client-api";
 import { moduleLabels, modules, promotionSourceLabels } from "@/lib/module-config";
 import { PageHeader } from "@/components/page-header";
@@ -312,7 +312,14 @@ export function PromotionView() {
       <PageHeader
         title="晋升管理"
         description="把评审条件转化为持续更新的证据清单与差距视图。"
-        actions={<button className="button primary" onClick={openNewCycle}><Plus size={16} />新建评审周期</button>}
+        actions={
+          <>
+            {cycles.length > 0 && (
+              <a className="button secondary" href="/api/promotion/export"><Download size={15} />导出汇报 (.md)</a>
+            )}
+            <button className="button primary" onClick={openNewCycle}><Plus size={16} />新建评审周期</button>
+          </>
+        }
       />
 
       {actionError && <p className="form-error settings-error" role="alert">{actionError}</p>}
@@ -338,6 +345,7 @@ export function PromotionView() {
                   </span>
                 </div>
                 <div className="page-actions">
+                  <a className="button secondary" href={`/api/promotion/export?cycleId=${encodeURIComponent(item.id)}`}><Download size={14} />导出</a>
                   <button className="button secondary" onClick={() => openEditCycle(item)}><Pencil size={14} />编辑周期</button>
                   <button className="button secondary" onClick={() => archiveCycle(item)}><Archive size={14} />归档</button>
                   <button className="button secondary" onClick={() => openNewMetric(item.id)}><Plus size={15} />添加指标</button>

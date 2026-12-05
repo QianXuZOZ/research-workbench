@@ -7,7 +7,9 @@ import { sqlite } from "@/lib/db";
 import { requireApiSession } from "@/lib/security";
 import { jsonError, resolveSafePath } from "@/lib/utils";
 
-export async function GET(_request: NextRequest, context: { params: Promise<{ id: string }> }) {
+const INLINE_SAFE_MIMES = new Set(["application/pdf", "image/png", "image/jpeg", "image/webp"]);
+
+export async function GET(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   const auth = await requireApiSession();
   if ("response" in auth) return auth.response;
   const { id } = await context.params;
@@ -18,12 +20,14 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ id
   if (!filePath) return jsonError("附件路径无效", 400, "INVALID_PATH");
   if (!fs.existsSync(filePath)) return jsonError("附件文件已丢失", 404, "FILE_MISSING");
   const stat = fs.statSync(filePath);
+  const mimeType = String(row.mime_type);
+  const inline = request.nextUrl.searchParams.get("inline") === "1" && INLINE_SAFE_MIMES.has(mimeType);
   const stream = Readable.toWeb(fs.createReadStream(filePath)) as ReadableStream;
   return new Response(stream, {
     headers: {
-      "Content-Type": String(row.mime_type),
+      "Content-Type": mimeType,
       "Content-Length": String(stat.size),
-      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(String(row.original_name))}`,
+      "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(String(row.original_name))}`,
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "private, no-store",
     },
