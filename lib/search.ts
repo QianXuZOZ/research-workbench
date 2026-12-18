@@ -114,6 +114,7 @@ const searchableDefinitions = [
   ["patents", "patents", ["abstract", "notes", "keywords"]],
   ["growth_items", "growth", ["evidence", "notes", "keywords"]],
   ["tasks", "tasks", ["notes"]],
+  ["research_topics", "topics", ["summary", "background", "target_venue", "keywords", "notes"]],
 ] as const;
 
 export function rebuildSearchIndex() {
@@ -126,6 +127,19 @@ export function rebuildSearchIndex() {
         const body = fields.map((field) => String(row[field] ?? "")).filter(Boolean).join(" ");
         insert.run(type, String(row.id), cleanSearchText(String(row.title ?? "")), cleanSearchText(body));
       }
+    }
+    const stepRows = sqlite.prepare(
+      `SELECT s.id, s.title, s.goal, s.plan, s.success_criteria, s.result, s.feasibility_reason, s.evidence
+       FROM research_steps s
+       INNER JOIN research_topics t ON t.id = s.topic_id
+       WHERE t.archived_at IS NULL`,
+    ).all() as Record<string, unknown>[];
+    for (const row of stepRows) {
+      const body = ["goal", "plan", "success_criteria", "result", "feasibility_reason", "evidence"]
+        .map((field) => String(row[field] ?? ""))
+        .filter(Boolean)
+        .join(" ");
+      insert.run("steps", String(row.id), cleanSearchText(String(row.title ?? "")), cleanSearchText(body));
     }
   })();
 }

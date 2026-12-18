@@ -404,3 +404,43 @@ export const mcpConsumedTokens = sqliteTable("mcp_consumed_tokens", {
   expiresAt: text("expires_at").notNull(),
   consumedAt: text("consumed_at").notNull(),
 }, (table) => [index("idx_mcp_consumed_expires").on(table.expiresAt)]);
+
+export const researchTopics = sqliteTable("research_topics", {
+  id: text("id").primaryKey(),
+  title: text("title").notNull(),
+  status: text("status").notNull().default("exploring"),
+  summary: text("summary"),
+  background: text("background"),
+  targetVenue: text("target_venue"),
+  keywords: text("keywords"),
+  notes: text("notes"),
+  linkedPaperId: text("linked_paper_id"),
+  linkedProjectId: text("linked_project_id"),
+  ...audit,
+}, (table) => [index("idx_research_topics_status_updated").on(table.status, table.updatedAt)]);
+
+export const researchSteps = sqliteTable("research_steps", {
+  id: text("id").primaryKey(),
+  topicId: text("topic_id").notNull().references(() => researchTopics.id, { onDelete: "cascade" }),
+  parentId: text("parent_id"),
+  sortOrder: integer("sort_order").notNull().default(0),
+  title: text("title").notNull(),
+  goal: text("goal"),
+  plan: text("plan"),
+  successCriteria: text("success_criteria"),
+  status: text("status").notNull().default("todo"),
+  result: text("result"),
+  feasibility: text("feasibility").notNull().default("unknown"),
+  feasibilityReason: text("feasibility_reason"),
+  feasibilityBy: text("feasibility_by"),
+  decision: text("decision").notNull().default("pending"),
+  evidence: text("evidence"),
+  inPaperOutline: integer("in_paper_outline", { mode: "boolean" }).notNull().default(false),
+  outlineSection: text("outline_section"),
+  createdBy: text("created_by").notNull().default("user"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_research_steps_topic_parent_order").on(table.topicId, table.parentId, table.sortOrder),
+  index("idx_research_steps_topic_feasibility").on(table.topicId, table.feasibility),
+]);

@@ -1,13 +1,10 @@
 import fs from "node:fs";
-import path from "node:path";
 import { Readable } from "node:stream";
 import { NextRequest } from "next/server";
 import { sqlite } from "@/lib/db";
 import { requireApiSession } from "@/lib/security";
-import { deleteAttachment } from "@/lib/services/attachments";
+import { INLINE_SAFE_MIMES, deleteAttachment, getUploadDir } from "@/lib/services/attachments";
 import { ServiceError, jsonError, resolveSafePath } from "@/lib/utils";
-
-const INLINE_SAFE_MIMES = new Set(["application/pdf", "image/png", "image/jpeg", "image/webp"]);
 
 export async function GET(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   const auth = await requireApiSession();
@@ -15,7 +12,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
   const { id } = await context.params;
   const row = sqlite.prepare("SELECT * FROM attachments WHERE id = ?").get(id) as Record<string, unknown> | undefined;
   if (!row) return jsonError("附件不存在", 404, "NOT_FOUND");
-  const uploadDir = path.resolve(process.env.UPLOAD_DIR ?? path.join(process.cwd(), "data", "uploads"));
+  const uploadDir = getUploadDir();
   const filePath = resolveSafePath(uploadDir, String(row.storage_name ?? ""));
   if (!filePath) return jsonError("附件路径无效", 400, "INVALID_PATH");
   if (!fs.existsSync(filePath)) return jsonError("附件文件已丢失", 404, "FILE_MISSING");

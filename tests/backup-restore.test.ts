@@ -17,22 +17,27 @@ afterAll(async () => {
 });
 
 describe("backup export and staged atomic restore", () => {
-  it("exports and restores v3 backup (records, workflow_v1, settings, attachments) while keeping OAuth excluded", async () => {
+  it("exports and restores v4 backup (records, explore tree, workflow_v1, settings, attachments) while keeping OAuth excluded", async () => {
     const { sqlite } = await import("@/lib/db");
     const { createRecord, archiveRecord } = await import("@/lib/services/records");
+    const { createTopic, addChildSteps } = await import("@/lib/services/explore");
     const { BACKUP_SCHEMA_VERSION, createBackupBuffer, restoreBackupFromZip } = await import("@/lib/backup");
     const { searchIndexHits } = await import("@/lib/search");
     const { searchWorkspace } = await import("@/lib/workspace-search");
     const { saveAppSettings, getAllSettings } = await import("@/lib/app-settings");
     const { saveWeeklyReview } = await import("@/lib/weekly-review");
 
-    expect(BACKUP_SCHEMA_VERSION).toBe(3);
+    expect(BACKUP_SCHEMA_VERSION).toBe(4);
 
     fs.mkdirSync(process.env.UPLOAD_DIR!, { recursive: true });
     saveAppSettings({ workbenchName: "备份工作台", displayName: "备份用户", institution: "电力院", researchDirection: "微电网", timezone: "Asia/Shanghai" });
     const activeProj = createRecord("projects", { title: "有效恢复项目", status: "active" });
     const archivedProj = createRecord("projects", { title: "已归档恢复项目", status: "completed" });
     archiveRecord("projects", archivedProj.id as string, true);
+
+    const topic = createTopic({ title: "恢复验证探索题目", summary: "探索树恢复测试" });
+    const rootSteps = addChildSteps({ topicId: topic.id, steps: [{ title: "父步骤路线" }] });
+    addChildSteps({ topicId: topic.id, parentStepId: rootSteps.items[0].id, steps: [{ title: "子步骤验证" }] });
 
     const now = new Date().toISOString();
     const inboxId = crypto.randomUUID();
@@ -49,17 +54,19 @@ describe("backup export and staged atomic restore", () => {
 
     const zipBuffer = await createBackupBuffer();
     const exportedJson = JSON.parse(new AdmZip(zipBuffer).readAsText("data.json")) as { schemaVersion: number; tables: Record<string, unknown[]> };
-    expect(exportedJson.schemaVersion).toBe(3);
+    expect(exportedJson.schemaVersion).toBe(4);
     expect(exportedJson.tables.oauth_tokens).toBeUndefined();
     expect(exportedJson.tables.oauth_authorization_codes).toBeUndefined();
     expect(exportedJson.tables.inbox_items?.length).toBe(1);
     expect(exportedJson.tables.weekly_reviews?.length).toBe(1);
+    expect(exportedJson.tables.research_topics?.length).toBe(1);
+    expect(exportedJson.tables.research_steps?.length).toBe(2);
 
     // Reject restore into non-empty instance
     expect(() => restoreBackupFromZip(zipBuffer)).toThrow(/空白实例/);
 
     // Simulate fresh empty instance with pre-saved settings
-    sqlite.exec("DELETE FROM projects; DELETE FROM attachments; DELETE FROM activity_logs; DELETE FROM search_index; DELETE FROM inbox_items; DELETE FROM weekly_reviews;");
+    sqlite.exec("DELETE FROM research_steps; DELETE FROM research_topics; DELETE FROM projects; DELETE FROM attachments; DELETE FROM activity_logs; DELETE FROM search_index; DELETE FROM inbox_items; DELETE FROM weekly_reviews;");
     fs.rmSync(path.join(process.env.UPLOAD_DIR!, storageName), { force: true });
     saveAppSettings({ workbenchName: "默认工作台", displayName: "新实例默认名称", institution: "", researchDirection: "电力系统", timezone: "UTC" });
 
@@ -70,24 +77,42 @@ describe("backup export and staged atomic restore", () => {
     expect(fs.readFileSync(path.join(process.env.UPLOAD_DIR!, storageName)).equals(attBytes)).toBe(true);
     expect(searchIndexHits("有效恢复项目").length).toBe(1);
     expect(searchIndexHits("已归档恢复项目")).toEqual([]);
+    expect(searchIndexHits("恢复验证探索题目").length).toBe(1);
+    expect(searchIndexHits("子步骤验证").length).toBe(1);
     expect(searchWorkspace("恢复验证待办想法").length).toBe(1);
     expect(searchWorkspace("周度复盘摘要").length).toBe(1);
   });
 
-  it("rejects tampered checksums and manifest missing data.json", async () => {
+  it("still restores legacy v3 backup and rejects tampered checksums", async () => {
     const { sqlite } = await import("@/lib/db");
     const { restoreBackupFromZip } = await import("@/lib/backup");
 
-    sqlite.exec("DELETE FROM projects; DELETE FROM attachments; DELETE FROM activity_logs; DELETE FROM search_index; DELETE FROM inbox_items; DELETE FROM weekly_reviews;");
+    sqlite.exec("DELETE FROM research_steps; DELETE FROM research_topics; DELETE FROM projects; DELETE FROM attachments; DELETE FROM activity_logs; DELETE FROM search_index; DELETE FROM inbox_items; DELETE FROM weekly_reviews;");
+
+    const v3Payload = Buffer.from(JSON.stringify({
+      schemaVersion: 3,
+      tables: {
+        projects: [{ id: crypto.randomUUID(), title: "旧版兼容项目", status: "active", progress: 0, risk: "normal", created_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z" }],
+      },
+    }));
+    const v3Zip = new AdmZip();
+    v3Zip.addFile("data.json", v3Payload);
+    v3Zip.addFile("manifest.json", Buffer.from(JSON.stringify({
+      schemaVersion: 3,
+      files: [{ path: "data.json", sha256: createHash("sha256").update(v3Payload).digest("hex") }],
+    })));
+    expect(restoreBackupFromZip(v3Zip.toBuffer()).ok).toBe(true);
+
+    sqlite.exec("DELETE FROM research_steps; DELETE FROM research_topics; DELETE FROM projects; DELETE FROM attachments; DELETE FROM activity_logs; DELETE FROM search_index; DELETE FROM inbox_items; DELETE FROM weekly_reviews;");
 
     const badManifestZip = new AdmZip();
-    badManifestZip.addFile("data.json", Buffer.from(JSON.stringify({ schemaVersion: 3, tables: {} })));
-    badManifestZip.addFile("manifest.json", Buffer.from(JSON.stringify({ schemaVersion: 3, files: [] })));
+    badManifestZip.addFile("data.json", Buffer.from(JSON.stringify({ schemaVersion: 4, tables: {} })));
+    badManifestZip.addFile("manifest.json", Buffer.from(JSON.stringify({ schemaVersion: 4, files: [] })));
     expect(() => restoreBackupFromZip(badManifestZip.toBuffer())).toThrow(/data\.json/);
 
     const badHashZip = new AdmZip();
-    badHashZip.addFile("data.json", Buffer.from(JSON.stringify({ schemaVersion: 3, tables: {} })));
-    badHashZip.addFile("manifest.json", Buffer.from(JSON.stringify({ schemaVersion: 3, files: [{ path: "data.json", sha256: "0".repeat(64) }] })));
+    badHashZip.addFile("data.json", Buffer.from(JSON.stringify({ schemaVersion: 4, tables: {} })));
+    badHashZip.addFile("manifest.json", Buffer.from(JSON.stringify({ schemaVersion: 4, files: [{ path: "data.json", sha256: "0".repeat(64) }] })));
     expect(() => restoreBackupFromZip(badHashZip.toBuffer())).toThrow(/校验失败/);
   });
 });

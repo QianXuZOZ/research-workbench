@@ -118,7 +118,9 @@ const childParentNullifiers: Partial<Record<RecordType, { table: string; column:
     { table: "experiments", column: "project_id" },
     { table: "findings", column: "project_id" },
     { table: "artifacts", column: "project_id" },
+    { table: "research_topics", column: "linked_project_id" },
   ],
+  papers: [{ table: "research_topics", column: "linked_paper_id" }],
   questions: [{ table: "hypotheses", column: "question_id" }],
   hypotheses: [{ table: "experiments", column: "hypothesis_id" }],
   experiments: [
@@ -195,5 +197,5 @@ export function deleteRecordsBulk(type: RecordType, ids: string[], actor: "user"
 }
 
 export function isValidEntityType(type: string): boolean {
-  return isRecordType(type) || type === "tasks";
+  return isRecordType(type) || type === "tasks" || type === "topics" || type === "steps";
 }

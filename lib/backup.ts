@@ -8,12 +8,12 @@ import { sqlite } from "@/lib/db";
 import { rebuildSearchIndex } from "@/lib/search";
 import { ServiceError, resolveSafePath } from "@/lib/utils";
 
-export const BACKUP_SCHEMA_VERSION = 3;
+export const BACKUP_SCHEMA_VERSION = 4;
 export const backupTables = [
   "projects", "papers", "literature_items", "research_questions", "hypotheses",
-  "experiments", "experiment_runs", "findings", "artifacts", "patents",
-  "growth_items", "tasks", "promotion_cycles", "promotion_metrics",
-  "promotion_evidence_links", "attachments", "tags", "record_tags",
+  "experiments", "experiment_runs", "findings", "artifacts", "research_topics",
+  "research_steps", "patents", "growth_items", "tasks", "promotion_cycles",
+  "promotion_metrics", "promotion_evidence_links", "attachments", "tags", "record_tags",
   "research_links", "record_revisions", "activity_logs", "inbox_items",
   "weekly_reviews", "settings",
 ] as const;
@@ -124,7 +124,7 @@ export function restoreBackupFromZip(zipBuffer: Buffer) {
     throw new ServiceError("备份数据格式无效", 400, "INVALID_BACKUP");
   }
 
-  if (![1, 2, BACKUP_SCHEMA_VERSION].includes(payload.schemaVersion) || ![1, 2, BACKUP_SCHEMA_VERSION].includes(manifest.schemaVersion)) {
+  if (![1, 2, 3, BACKUP_SCHEMA_VERSION].includes(payload.schemaVersion) || ![1, 2, 3, BACKUP_SCHEMA_VERSION].includes(manifest.schemaVersion)) {
     throw new ServiceError("备份版本与当前程序不兼容", 409, "BACKUP_VERSION_MISMATCH");
   }
   if (!Array.isArray(manifest.files) || !manifest.files.some((item) => item.path === "data.json")) {

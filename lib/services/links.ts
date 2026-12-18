@@ -10,6 +10,12 @@ export function entityExists(type: string, id: string): boolean {
   if (type === "tasks") {
     return Boolean(sqlite.prepare("SELECT 1 FROM tasks WHERE id = ?").get(id));
   }
+  if (type === "topics") {
+    return Boolean(sqlite.prepare("SELECT 1 FROM research_topics WHERE id = ?").get(id));
+  }
+  if (type === "steps") {
+    return Boolean(sqlite.prepare("SELECT 1 FROM research_steps WHERE id = ?").get(id));
+  }
   return false;
 }
 
@@ -21,6 +27,14 @@ export function resolveEntityTitle(type: string, id: string): { title: string; p
   if (type === "tasks") {
     const row = sqlite.prepare("SELECT title FROM tasks WHERE id = ?").get(id) as { title: string } | undefined;
     return row ? { title: row.title, path: "/tasks" } : null;
+  }
+  if (type === "topics") {
+    const row = sqlite.prepare("SELECT title FROM research_topics WHERE id = ?").get(id) as { title: string } | undefined;
+    return row ? { title: row.title, path: `/explore?topicId=${id}` } : null;
+  }
+  if (type === "steps") {
+    const row = sqlite.prepare("SELECT title FROM research_steps WHERE id = ?").get(id) as { title: string } | undefined;
+    return row ? { title: row.title, path: `/explore?stepId=${id}` } : null;
   }
   return null;
 }

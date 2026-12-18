@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Award, Beaker, BookMarked, BookOpenText, BriefcaseBusiness, CalendarCheck2, CalendarRange, ChevronRight, ClipboardCheck, FileBadge2, GraduationCap, Inbox, LayoutDashboard, LogOut, Menu, Moon, Plus, Search, Settings, Sun, X, Zap, type LucideIcon } from "lucide-react";
+import { Award, Beaker, BookMarked, BookOpenText, BriefcaseBusiness, CalendarCheck2, CalendarRange, ChevronDown, ChevronRight, ClipboardCheck, FileBadge2, GitBranch, GraduationCap, Inbox, LayoutDashboard, LogOut, Menu, Moon, Plus, Search, Settings, Sun, X, Zap, type LucideIcon } from "lucide-react";
 import { apiFetch } from "@/lib/client-api";
 import { moduleLabels } from "@/lib/module-config";
 import { WebMcpTools } from "@/components/webmcp-tools";
@@ -12,15 +12,67 @@ import type { ThemeConfig } from "@/lib/theme-presets";
 import { QuickCaptureDialog } from "@/components/quick-capture-dialog";
 
 type NavItem = readonly [string, string, LucideIcon];
-type NavGroup = { label: string; items: readonly NavItem[] };
+type NavGroup = { label: string; collapsible?: boolean; defaultCollapsed?: boolean; items: readonly NavItem[] };
+
+const NAV_COLLAPSED_KEY = "rw:nav-collapsed-groups";
 
 const navGroups: readonly NavGroup[] = [
-  { label: "工作", items: [["/dashboard", "总览", LayoutDashboard], ["/focus", "今日", CalendarRange], ["/inbox", "收集箱", Inbox], ["/tasks", "任务中心", CalendarCheck2], ["/projects", "项目管理", BriefcaseBusiness]] },
-  { label: "研究", items: [["/research", "科研过程", Beaker], ["/papers", "论文成果", BookOpenText], ["/literature", "文献库", BookMarked], ["/patents", "专利管理", FileBadge2]] },
-  { label: "成长", items: [["/growth", "个人成长", GraduationCap], ["/promotion", "晋升管理", Award], ["/reviews", "复盘中心", ClipboardCheck]] },
-  { label: "系统", items: [["/settings", "系统设置", Settings]] },
+  {
+    label: "核心",
+    items: [
+      ["/dashboard", "总览", LayoutDashboard],
+      ["/explore", "论文探索树", GitBranch],
+      ["/projects", "项目管理", BriefcaseBusiness],
+      ["/tasks", "任务中心", CalendarCheck2],
+    ],
+  },
+  {
+    label: "科研与成果",
+    collapsible: true,
+    defaultCollapsed: true,
+    items: [
+      ["/research", "科研过程", Beaker],
+      ["/papers", "论文成果", BookOpenText],
+      ["/literature", "文献库", BookMarked],
+      ["/patents", "专利管理", FileBadge2],
+    ],
+  },
+  {
+    label: "日常与复盘",
+    collapsible: true,
+    defaultCollapsed: true,
+    items: [
+      ["/focus", "今日", CalendarRange],
+      ["/inbox", "收集箱", Inbox],
+      ["/reviews", "复盘中心", ClipboardCheck],
+    ],
+  },
+  {
+    label: "成长与系统",
+    collapsible: true,
+    defaultCollapsed: true,
+    items: [
+      ["/growth", "个人成长", GraduationCap],
+      ["/promotion", "晋升管理", Award],
+      ["/settings", "系统设置", Settings],
+    ],
+  },
 ];
 const nav: NavItem[] = navGroups.flatMap((group) => Array.from(group.items));
+
+function groupMatchesPath(group: NavGroup, pathname: string) {
+  return group.items.some(([href]) => pathname.startsWith(href));
+}
+
+function defaultCollapsedMap(pathname: string): Record<string, boolean> {
+  const map: Record<string, boolean> = {};
+  for (const group of navGroups) {
+    if (group.collapsible) {
+      map[group.label] = Boolean(group.defaultCollapsed) && !groupMatchesPath(group, pathname);
+    }
+  }
+  return map;
+}
 
 const entityPath: Record<string, string> = {
   projects: "projects",
@@ -46,6 +98,8 @@ function searchResultHref(item: SearchResult) {
   if (item.entityType === "tasks") return "/tasks";
   if (item.entityType === "inbox") return "/inbox";
   if (item.entityType === "reviews") return "/reviews";
+  if (item.entityType === "topics") return `/explore?topicId=${item.entityId}`;
+  if (item.entityType === "steps") return `/explore?stepId=${item.entityId}`;
   return `/${entityPath[item.entityType] ?? item.entityType}/${item.entityId}`;
 }
 
@@ -54,6 +108,7 @@ export function AppShell({ children, workbenchName, email, displayName, avatarUr
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [pendingHref, setPendingHref] = useState<string | null>(null);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => defaultCollapsedMap(pathname));
   const [quickOpen, setQuickOpen] = useState(false);
   const [dark, setDark] = useState(false);
   const [themeConfig, setThemeConfig] = useState<ThemeConfig>(initialTheme);
@@ -91,6 +146,34 @@ export function AppShell({ children, workbenchName, email, displayName, avatarUr
   }, []);
 
   useEffect(() => { setPendingHref(null); }, [pathname]);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(NAV_COLLAPSED_KEY);
+      const stored = raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+      setCollapsedGroups(() => {
+        const merged = { ...defaultCollapsedMap(pathname), ...stored };
+        for (const group of navGroups) {
+          if (group.collapsible && groupMatchesPath(group, pathname)) {
+            merged[group.label] = false;
+          }
+        }
+        return merged;
+      });
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+  }, [pathname]);
+
+  function toggleGroup(label: string) {
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [label]: !prev[label] };
+      try {
+        window.localStorage.setItem(NAV_COLLAPSED_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }
 
   useEffect(() => {
     const timers: number[] = [];
@@ -180,26 +263,41 @@ export function AppShell({ children, workbenchName, email, displayName, avatarUr
           <button className="icon-button mobile-only" onClick={() => setMobileOpen(false)} aria-label="关闭导航"><X size={20} /></button>
         </div>
         <nav className="main-nav" aria-label="主导航">
-          {navGroups.map((group) => (
-            <div className="nav-group" key={group.label}>
-              <span className="nav-group-label">{group.label}</span>
-              {group.items.map(([href, label, Icon]) => (
-                <Link
-                  key={href}
-                  href={href}
-                  prefetch
-                  onMouseEnter={() => router.prefetch(href)}
-                  onFocus={() => router.prefetch(href)}
-                  className={`${navPath.startsWith(href) ? "active" : ""} ${pendingHref === href ? "pending" : ""}`.trim()}
-                  onClick={() => beginNavigation(href)}
-                >
-                  <Icon size={18} />
-                  <span>{label}</span>
-                  {navPath.startsWith(href) && <span className="nav-current" />}
-                </Link>
-              ))}
-            </div>
-          ))}
+          {navGroups.map((group) => {
+            const isCollapsed = Boolean(group.collapsible && collapsedGroups[group.label]);
+            return (
+              <div className="nav-group" key={group.label}>
+                {group.collapsible ? (
+                  <button
+                    type="button"
+                    className="nav-group-label nav-group-toggle"
+                    aria-expanded={!isCollapsed}
+                    onClick={() => toggleGroup(group.label)}
+                  >
+                    <span>{group.label}</span>
+                    {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                  </button>
+                ) : (
+                  <span className="nav-group-label">{group.label}</span>
+                )}
+                {!isCollapsed && group.items.map(([href, label, Icon]) => (
+                  <Link
+                    key={href}
+                    href={href}
+                    prefetch
+                    onMouseEnter={() => router.prefetch(href)}
+                    onFocus={() => router.prefetch(href)}
+                    className={`${navPath.startsWith(href) ? "active" : ""} ${pendingHref === href ? "pending" : ""}`.trim()}
+                    onClick={() => beginNavigation(href)}
+                  >
+                    <Icon size={18} />
+                    <span>{label}</span>
+                    {navPath.startsWith(href) && <span className="nav-current" />}
+                  </Link>
+                ))}
+              </div>
+            );
+          })}
         </nav>
         <div className="sidebar-spacer" />
         <div className="user-chip">
@@ -222,7 +320,7 @@ export function AppShell({ children, workbenchName, email, displayName, avatarUr
           <button className="quick-capture-trigger" onClick={() => { setSearchOpen(false); setQuickOpen(true); }} title="Ctrl + Shift + N"><Plus size={17} /><span>快速记录</span></button>
           <button className="global-search" onClick={() => { setQuickOpen(false); setSearchOpen(true); setTimeout(() => searchRef.current?.focus(), 0); }}>
             <Search size={18} />
-            <span>搜索项目、科研过程、论文成果、文献、专利或任务</span>
+            <span>搜索探索树、项目、论文成果、文献、专利或任务</span>
             <kbd>Ctrl K</kbd>
           </button>
           <div className="topbar-actions">

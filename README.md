@@ -7,6 +7,7 @@
 - 行动优先的科研总览：逾期、近期节点、项目风险、科研管线与晋升缺口。
 - 项目、论文成果、参考文献、专利和成长记录的完整增删改查、筛选、归档与详情页。
 - 跨模块任务、里程碑、附件和研究成果关联。
+- 科研探索树：围绕论文题目构建可递归分叉的探索树（`/explore`），记录并行步骤、实验方案、测试结论与可行性评级，支持大图预览、跨分支关联与导出大纲。
 - 科研过程链：研究问题 → 假设 → 实验 → Run → Finding → Artifact，并可与项目、论文、专利互相关联。
 - 统一版本历史：记录和任务更新前自动保存 Revision，区分网页用户与 MCP/AI 修改。
 - 晋升指标按评审周期日期过滤，并支持显式证据关联。
@@ -172,6 +173,7 @@ MCP 3.1 exposes Research OS workflow tools while keeping the earlier record/task
 - `list_tasks` / `list_inbox`
 - `get_weekly_review` — current weekly review summary and saved notes.
 - `get_research_context` — one project's full Question → Hypothesis → Experiment → Run → Finding → Artifact context plus tasks and linked outputs.
+- `list_topics` / `get_topic_tree` / `get_step_context` — read paper exploration topics, tree topologies (compact overview by default), and full step ancestry/sibling/rejected-lesson context.
 
 **Write / workflow**
 - `capture_item` — quick capture to Inbox, task, Research Question, Finding or Literature.
@@ -180,9 +182,12 @@ MCP 3.1 exposes Research OS workflow tools while keeping the earlier record/task
 - `create_record` / `update_record` / `archive_record`
 - `create_task` / `update_task`
 - `link_records`
+- `create_topic` / `update_topic` / `add_child_steps` / `update_step` / `record_step_result` — create paper exploration topics, spawn parallel child steps, and write back test results with feasibility ratings.
+- `upload_attachment` — upload a base64 / data-URI image, PDF, CSV, or archive to a step, topic, record, or task (size capped by `MCP_MAX_UPLOAD_MB`, default `15` MB).
 
 **Delete** (requires `workbench.delete`, independent of `workbench.write`; marked with `destructiveHint: true` for client confirmation and recorded as `MCP 删除...` in activity logs; static `MCP_ACCESS_TOKEN` grants `workbench.read`, `workbench.write`, and `workbench.delete`)
 - `delete_record` — permanently delete one research record and cascade-clean its child tasks, attachments, links, tags, revisions, and search index.
+- `delete_topic` / `delete_step` — permanently delete a paper exploration topic or a step (optionally cascading its subtree).
 - `delete_task` / `delete_link` / `delete_inbox_item` / `delete_attachment` / `delete_weekly_review`
 - `bulk_delete_records` / `bulk_delete_tasks` — atomically delete up to 100 records or tasks.
 
@@ -253,7 +258,7 @@ Project
 - **Finding**：从分析或实验中得到的、可复用的结论。
 - **Artifact**：MATLAB、PSCAD、数据集、图、文档、GitHub 仓库或外部文件路径。对于大文件，优先使用路径/仓库/URL 引用，而不是全部上传进容器。
 
-备份 schema v3 会包含科研过程、版本历史、晋升证据、Inbox 与周复盘数据。恢复逻辑仍兼容旧的 v1/v2 完整备份。
+备份 schema v4 会包含科研过程、论文探索树（`research_topics` / `research_steps`）、版本历史、晋升证据、Inbox 与周复盘数据。恢复逻辑仍兼容旧的 v1/v2/v3 完整备份。
 
 
 ## GHCR 镜像发布与 1Panel 部署

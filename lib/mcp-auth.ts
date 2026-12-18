@@ -9,12 +9,16 @@ const writeTools = new Set([
   "link_records",
   "bulk_create_records","bulk_update_records",
   "bulk_create_tasks","bulk_update_tasks",
+  "create_topic","update_topic",
+  "add_child_steps","update_step","record_step_result",
+  "upload_attachment",
 ]);
 
 const deleteTools = new Set([
   "delete_record","delete_task","delete_link",
   "delete_inbox_item","delete_attachment","delete_weekly_review",
   "bulk_delete_records","bulk_delete_tasks",
+  "delete_topic","delete_step",
 ]);
 
 const deleteBulkOperations = new Set(["delete_records", "delete_tasks"]);

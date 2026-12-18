@@ -9,18 +9,23 @@ import { createQuickCapture } from "@/lib/quick-capture";
 import { getRecordDetailData, listRecordPage } from "@/lib/record-data";
 import { recordTypes } from "@/lib/records";
 import { getResearchContext } from "@/lib/research-context";
-import { deleteAttachment } from "@/lib/services/attachments";
-import { createLink, deleteLink } from "@/lib/services/links";
+import { createRecord, deleteRecord, deleteRecordsBulk, deleteRecordsInTransaction, prepareRecordData, removeAttachmentFiles, updateRecord, archiveRecord } from "@/lib/services/records";
+import { STEP_DECISIONS, STEP_FEASIBILITIES, STEP_STATUSES, TOPIC_STATUSES } from "@/lib/explore-types";
 import {
-  archiveRecord,
-  createRecord,
-  deleteRecord,
-  deleteRecordsBulk,
-  deleteRecordsInTransaction,
-  prepareRecordData,
-  removeAttachmentFiles,
-  updateRecord,
-} from "@/lib/services/records";
+  addChildSteps,
+  createStepInputSchema,
+  createTopic,
+  deleteStep,
+  deleteTopic,
+  getStepContext,
+  getTopicTree,
+  listTopics,
+  recordStepResult,
+  updateStep,
+  updateTopic,
+} from "@/lib/services/explore";
+import { decodeBase64Payload, deleteAttachment, getMcpMaxUploadBytes, saveAttachmentBuffer } from "@/lib/services/attachments";
+import { createLink, deleteLink } from "@/lib/services/links";
 import { createTask, deleteTask, deleteTasksBulk, deleteTasksInTransaction, updateTask } from "@/lib/services/tasks";
 import { listTaskItems } from "@/lib/task-data";
 import { taskSchema } from "@/lib/tasks";
@@ -30,6 +35,7 @@ import { getFocusData, getWeeklyReviewData } from "@/lib/workflow-data";
 import { searchWorkspace } from "@/lib/workspace-search";
 
 const recordTypeSchema = z.enum(recordTypes);
+const attachmentEntityTypeSchema = z.enum([...recordTypes, "tasks", "topics", "steps"]);
 const taskStatusSchema = z.enum(["todo", "doing", "done", "blocked"]);
 const prioritySchema = z.enum(["low", "medium", "high", "urgent"]);
 const bulkOperationSchema = z.enum(["create_records", "update_records", "delete_records", "create_tasks", "update_tasks", "delete_tasks"]);
@@ -137,7 +143,7 @@ export function executePreviewedBulkOperation(previewToken: string) {
 }
 
 export function buildResearchMcpServer() {
-  const server = new McpServer({ name: "research-workbench", version: "3.1.0" }, { capabilities: { tools: {} } });
+  const server = new McpServer({ name: "research-workbench", version: "3.2.0" }, { capabilities: { tools: {} } });
 
   server.registerTool("get_profile", {
     description: "Return the stable Research Workbench administrator profile represented by this authenticated connection.",
@@ -487,6 +493,145 @@ export function buildResearchMcpServer() {
     annotations: destructiveAnnotations,
     _meta: { securitySchemes: deleteSecuritySchemes },
   }, async ({ ids }) => result(deleteTasksBulk(ids, "mcp")));
+
+  server.registerTool("list_topics", {
+    description: "List paper exploration topics with per-topic step and feasibility counts.",
+    inputSchema: {
+      status: z.enum(TOPIC_STATUSES).optional(),
+      archived: z.boolean().default(false),
+      query: z.string().trim().max(120).optional(),
+    },
+    annotations: { readOnlyHint: true },
+    _meta: { securitySchemes: readSecuritySchemes },
+  }, async ({ status, archived, query }) => {
+    const items = listTopics({ status, archived, query });
+    return result({ count: items.length, items });
+  });
+
+  server.registerTool("get_topic_tree", {
+    description: "Get one paper topic's exploration tree (steps, parent-child structure, feasibility stats, and cross-branch links). Set includeContent=false for a compact overview.",
+    inputSchema: {
+      topicId: z.string().uuid(),
+      includeContent: z.boolean().default(false),
+      includePruned: z.boolean().default(true),
+    },
+    annotations: { readOnlyHint: true },
+    _meta: { securitySchemes: readSecuritySchemes },
+  }, async ({ topicId, includeContent, includePruned }) => result(getTopicTree(topicId, { includeContent, includePruned })));
+
+  server.registerTool("get_step_context", {
+    description: "Get full context for one exploration step: root-to-parent ancestors, sibling steps, direct children, rejected/low-feasibility lessons in the topic, attachments, links, and revisions.",
+    inputSchema: {
+      stepId: z.string().uuid(),
+    },
+    annotations: { readOnlyHint: true },
+    _meta: { securitySchemes: readSecuritySchemes },
+  }, async ({ stepId }) => result(getStepContext(stepId)));
+
+  server.registerTool("create_topic", {
+    description: "Create a new paper exploration topic as the root of an exploration tree.",
+    inputSchema: {
+      title: z.string().trim().min(1).max(300),
+      status: z.enum(TOPIC_STATUSES).optional(),
+      summary: z.string().max(5000).nullable().optional(),
+      background: z.string().max(20000).nullable().optional(),
+      targetVenue: z.string().max(200).nullable().optional(),
+      keywords: z.string().max(800).nullable().optional(),
+      notes: z.string().max(20000).nullable().optional(),
+      linkedPaperId: z.string().uuid().nullable().optional(),
+      linkedProjectId: z.string().uuid().nullable().optional(),
+    },
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async (input) => result({ item: createTopic(input, "mcp") }));
+
+  server.registerTool("update_topic", {
+    description: "Update a paper exploration topic and save a revision.",
+    inputSchema: {
+      id: z.string().uuid(),
+      patch: z.record(z.string(), z.unknown()),
+    },
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async ({ id, patch }) => result({ item: updateTopic(id, patch, "mcp") }));
+
+  server.registerTool("add_child_steps", {
+    description: "Atomically add one or more parallel research steps under a topic root (omit parentStepId) or under an existing parent step.",
+    inputSchema: {
+      topicId: z.string().uuid(),
+      parentStepId: z.string().uuid().nullable().optional(),
+      steps: z.array(createStepInputSchema).min(1).max(30),
+    },
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async ({ topicId, parentStepId, steps }) => result(addChildSteps({ topicId, parentStepId, steps }, "mcp")));
+
+  server.registerTool("update_step", {
+    description: "Update one exploration step's plan, status, parent, feasibility, decision, or paper-outline placement and save a revision.",
+    inputSchema: {
+      stepId: z.string().uuid(),
+      patch: z.record(z.string(), z.unknown()),
+    },
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async ({ stepId, patch }) => result({ item: updateStep(stepId, patch, "mcp") }));
+
+  server.registerTool("record_step_result", {
+    description: "Record local test/experiment conclusions, feasibility rating, reasoning, and evidence pointers for an exploration step without overwriting its plan.",
+    inputSchema: {
+      stepId: z.string().uuid(),
+      result: z.string().trim().min(1).max(50000),
+      feasibility: z.enum(STEP_FEASIBILITIES),
+      feasibilityReason: z.string().max(5000).nullable().optional(),
+      status: z.enum(STEP_STATUSES).default("done"),
+      evidence: z.string().max(10000).nullable().optional(),
+      decision: z.enum(STEP_DECISIONS).optional(),
+      append: z.boolean().default(false),
+    },
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async ({ stepId, ...rest }) => result(recordStepResult(stepId, rest, "mcp")));
+
+  server.registerTool("upload_attachment", {
+    description: "Upload a figure, plot, PDF, CSV, or archive via base64 (or data URI) and attach it to a research step, topic, record, or task.",
+    inputSchema: {
+      entityType: attachmentEntityTypeSchema,
+      entityId: z.string().uuid(),
+      filename: z.string().trim().min(1).max(200),
+      contentBase64: z.string().min(1),
+      mimeType: z.string().trim().max(120).nullable().optional(),
+      label: z.string().trim().max(100).nullable().optional(),
+    },
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async ({ entityType, entityId, filename, contentBase64, mimeType, label }) => {
+    const maxBytes = getMcpMaxUploadBytes();
+    const { buffer, dataUriMime } = decodeBase64Payload(contentBase64, maxBytes);
+    const item = saveAttachmentBuffer({
+      entityType,
+      entityId,
+      filename,
+      content: buffer,
+      mimeType: mimeType ?? dataUriMime,
+      label,
+      maxBytes,
+      actor: "mcp",
+    });
+    return result({ item });
+  });
+
+  server.registerTool("delete_topic", {
+    description: "Permanently delete a paper exploration topic, all of its steps, and their attachments/links/revisions.",
+    inputSchema: {
+      topicId: z.string().uuid(),
+    },
+    annotations: destructiveAnnotations,
+    _meta: { securitySchemes: deleteSecuritySchemes },
+  }, async ({ topicId }) => result(deleteTopic(topicId, "mcp")));
+
+  server.registerTool("delete_step", {
+    description: "Permanently delete an exploration step (optionally cascading its entire subtree; otherwise direct children are promoted to the deleted step's parent).",
+    inputSchema: {
+      stepId: z.string().uuid(),
+      cascade: z.boolean().default(false),
+    },
+    annotations: destructiveAnnotations,
+    _meta: { securitySchemes: deleteSecuritySchemes },
+  }, async ({ stepId, cascade }) => result(deleteStep(stepId, { cascade }, "mcp")));
 
   return server;
 }

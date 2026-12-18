@@ -104,6 +104,8 @@ export const moduleLabels: Record<string, string> = {
   tasks: "任务",
   inbox: "收集箱",
   reviews: "周复盘",
+  topics: "论文题目",
+  steps: "研究步骤",
 };
 
 export const taskStatusLabel: Record<string, string> = {

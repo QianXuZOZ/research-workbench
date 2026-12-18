@@ -79,6 +79,35 @@ describe("MCP bearer authentication", () => {
     expect(await requiredScopeForMcpRequest(archiveRequest)).toBe("workbench.write");
 
     for (const toolName of [
+      "list_topics",
+      "get_topic_tree",
+      "get_step_context",
+    ]) {
+      const req = new Request("https://lab.example.test/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 30, method: "tools/call", params: { name: toolName, arguments: {} } }),
+      });
+      expect(await requiredScopeForMcpRequest(req)).toBe("workbench.read");
+    }
+
+    for (const toolName of [
+      "create_topic",
+      "update_topic",
+      "add_child_steps",
+      "update_step",
+      "record_step_result",
+      "upload_attachment",
+    ]) {
+      const req = new Request("https://lab.example.test/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: toolName, arguments: {} } }),
+      });
+      expect(await requiredScopeForMcpRequest(req)).toBe("workbench.write");
+    }
+
+    for (const toolName of [
       "delete_record",
       "delete_task",
       "delete_link",
@@ -87,6 +116,8 @@ describe("MCP bearer authentication", () => {
       "delete_weekly_review",
       "bulk_delete_records",
       "bulk_delete_tasks",
+      "delete_topic",
+      "delete_step",
     ]) {
       const req = new Request("https://lab.example.test/mcp", {
         method: "POST",
