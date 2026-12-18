@@ -3,6 +3,7 @@ services:
     build: .
     container_name: research-workbench
     restart: unless-stopped
+    stop_grace_period: 5s
     env_file: .env
     ports:
       - "127.0.0.1:3100:3000"

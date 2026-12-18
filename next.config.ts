@@ -27,6 +27,7 @@ const attachmentCspHeader = [
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  images: { unoptimized: true },
   serverExternalPackages: ["better-sqlite3", "argon2"],
   experimental: {
     serverActions: { bodySizeLimit: "110mb" },
