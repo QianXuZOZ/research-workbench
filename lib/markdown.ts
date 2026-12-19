@@ -6,15 +6,22 @@ export type InlineNode =
   | { type: "em"; children: InlineNode[] }
   | { type: "del"; children: InlineNode[] }
   | { type: "link"; href: string; children: InlineNode[] }
+  | { type: "image"; src: string; alt: string }
   | { type: "break" };
+
+export type ListBlockData = {
+  ordered: boolean;
+  items: ListItemNode[];
+};
 
 export type ListItemNode = {
   checked?: boolean;
   children: InlineNode[];
+  sublist?: ListBlockData;
 };
 
 export type BlockNode =
-  | { type: "heading"; level: 1 | 2 | 3 | 4; children: InlineNode[] }
+  | { type: "heading"; level: 1 | 2 | 3 | 4 | 5 | 6; children: InlineNode[] }
   | { type: "code"; lang: string; value: string }
   | { type: "mathBlock"; value: string }
   | { type: "table"; headers: InlineNode[][]; rows: InlineNode[][][] }
@@ -112,6 +119,33 @@ export function parseInline(input: string): InlineNode[] {
         nodes.push({ type: "mathInline", value: input.slice(i + 1, end) });
         i = end + 1;
         continue;
+      }
+    }
+
+    // Images ![alt](src)
+    if (ch === "!" && input[i + 1] === "[") {
+      const closeBracket = input.indexOf("]", i + 2);
+      if (closeBracket > i + 1 && input[closeBracket + 1] === "(") {
+        let depth = 1;
+        let p = closeBracket + 2;
+        while (p < input.length && depth > 0) {
+          if (input[p] === "(") depth += 1;
+          else if (input[p] === ")") depth -= 1;
+          if (depth === 0) break;
+          p += 1;
+        }
+        if (depth === 0) {
+          const alt = input.slice(i + 2, closeBracket);
+          const src = input.slice(closeBracket + 2, p).trim();
+          flushText();
+          if (isSafeMarkdownUrl(src)) {
+            nodes.push({ type: "image", src, alt });
+          } else {
+            nodes.push(...parseInline(alt));
+          }
+          i = p + 1;
+          continue;
+        }
       }
     }
 
@@ -215,8 +249,95 @@ function isTableSeparator(line: string): boolean {
 function splitTableRow(line: string): string[] {
   let trimmed = line.trim();
   if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
-  if (trimmed.endsWith("|")) trimmed = trimmed.slice(0, -1);
-  return trimmed.split("|").map((cell) => cell.trim());
+  if (trimmed.endsWith("|") && !trimmed.endsWith("\\|")) trimmed = trimmed.slice(0, -1);
+
+  const cells: string[] = [];
+  let current = "";
+  let i = 0;
+  while (i < trimmed.length) {
+    const ch = trimmed[i];
+    // Preserve inline code spans verbatim (pipes inside `...` do not split cells)
+    if (ch === "`") {
+      const end = trimmed.indexOf("`", i + 1);
+      if (end > i) {
+        current += trimmed.slice(i, end + 1);
+        i = end + 1;
+        continue;
+      }
+    }
+    // Preserve inline LaTeX math spans verbatim (| and \| inside $...$ stay intact for KaTeX)
+    if (ch === "$" && trimmed[i + 1] !== "$") {
+      const end = findInlineMathEnd(trimmed, i);
+      if (end > i + 1) {
+        current += trimmed.slice(i, end + 1);
+        i = end + 1;
+        continue;
+      }
+    }
+    // Escaped pipe outside code/math becomes literal |
+    if (ch === "\\" && trimmed[i + 1] === "|") {
+      current += "|";
+      i += 2;
+      continue;
+    }
+    if (ch === "|") {
+      cells.push(current.trim());
+      current = "";
+      i += 1;
+      continue;
+    }
+    current += ch;
+    i += 1;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function lineIndent(line: string): number {
+  const match = line.match(/^(\s*)/);
+  if (!match) return 0;
+  return match[1].replace(/\t/g, "  ").length;
+}
+
+function parseListBlock(lines: string[], startIndex: number): { block: { type: "list"; ordered: boolean; items: ListItemNode[] }; nextIndex: number } {
+  const first = lines[startIndex];
+  const baseIndent = lineIndent(first);
+  const ordered = /^\s*\d+[.)]\s+/.test(first);
+  const items: ListItemNode[] = [];
+  let i = startIndex;
+
+  while (i < lines.length) {
+    const current = lines[i];
+    if (!current.trim()) break;
+    const indent = lineIndent(current);
+    if (indent < baseIndent) break;
+
+    if (indent >= baseIndent + 2 && (/^\s*[-*+]\s+/.test(current) || /^\s*\d+[.)]\s+/.test(current)) && items.length > 0) {
+      const nested = parseListBlock(lines, i);
+      items[items.length - 1].sublist = { ordered: nested.block.ordered, items: nested.block.items };
+      i = nested.nextIndex;
+      continue;
+    }
+
+    if (indent !== baseIndent) break;
+    const m = ordered
+      ? current.match(/^\s*\d+[.)]\s+(.*)$/)
+      : current.match(/^\s*[-*+]\s+(.*)$/);
+    if (!m) break;
+    const rawItem = m[1];
+    const taskMatch = !ordered ? rawItem.match(/^\[([ xX])\]\s+(.*)$/) : null;
+    if (taskMatch) {
+      items.push({
+        checked: taskMatch[1].toLowerCase() === "x",
+        children: parseInline(taskMatch[2]),
+      });
+    } else {
+      items.push({ children: parseInline(rawItem) });
+    }
+    i += 1;
+  }
+
+  return { block: { type: "list", ordered, items }, nextIndex: i };
 }
 
 export function parseMarkdown(input: string): BlockNode[] {
@@ -280,9 +401,9 @@ export function parseMarkdown(input: string): BlockNode[] {
     }
 
     // Heading
-    const heading = line.match(/^\s{0,3}(#{1,4})\s+(.+?)\s*#*$/);
+    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*$/);
     if (heading) {
-      const level = heading[1].length as 1 | 2 | 3 | 4;
+      const level = heading[1].length as 1 | 2 | 3 | 4 | 5 | 6;
       blocks.push({ type: "heading", level, children: parseInline(heading[2]) });
       i += 1;
       continue;
@@ -320,31 +441,13 @@ export function parseMarkdown(input: string): BlockNode[] {
       continue;
     }
 
-    // Ordered or unordered list (with optional GFM task checkboxes)
+    // Ordered or unordered list (with optional GFM task checkboxes and nested lists)
     const unorderedMatch = line.match(/^\s*[-*+]\s+(.*)$/);
     const orderedMatch = line.match(/^\s*\d+[.)]\s+(.*)$/);
     if (unorderedMatch || orderedMatch) {
-      const ordered = Boolean(orderedMatch);
-      const items: ListItemNode[] = [];
-      while (i < lines.length) {
-        const current = lines[i];
-        const m = ordered
-          ? current.match(/^\s*\d+[.)]\s+(.*)$/)
-          : current.match(/^\s*[-*+]\s+(.*)$/);
-        if (!m) break;
-        const rawItem = m[1];
-        const taskMatch = !ordered ? rawItem.match(/^\[([ xX])\]\s+(.*)$/) : null;
-        if (taskMatch) {
-          items.push({
-            checked: taskMatch[1].toLowerCase() === "x",
-            children: parseInline(taskMatch[2]),
-          });
-        } else {
-          items.push({ children: parseInline(rawItem) });
-        }
-        i += 1;
-      }
-      blocks.push({ type: "list", ordered, items });
+      const parsed = parseListBlock(lines, i);
+      blocks.push(parsed.block);
+      i = parsed.nextIndex;
       continue;
     }
 
@@ -359,7 +462,7 @@ export function parseMarkdown(input: string): BlockNode[] {
         || nextTrimmed.startsWith("```")
         || nextTrimmed.startsWith("$$")
         || nextTrimmed.startsWith(">")
-        || /^\s{0,3}#{1,4}\s+/.test(next)
+        || /^\s{0,3}#{1,6}\s+/.test(next)
         || /^\s{0,3}(\*{3,}|-{3,}|_{3,})\s*$/.test(next)
         || /^\s*([-*+]|\d+[.)])\s+/.test(next)
         || (next.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1]))

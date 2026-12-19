@@ -1,7 +1,7 @@
 import { sqlite } from "@/lib/db";
 import { logActivity } from "@/lib/activity";
 import { updateSearchIndex } from "@/lib/search";
-import { nowIso } from "@/lib/utils";
+import { ServiceError, nowIso, optionalDateSchema } from "@/lib/utils";
 
 export type QuickCaptureType = "inbox" | "task" | "question" | "finding" | "literature";
 export type QuickCaptureInput = {
@@ -30,9 +30,13 @@ export function createQuickCapture(input: QuickCaptureInput, actor: "web" | "mcp
   }
 
   if (input.type === "task") {
+    const parsedDueAt = optionalDateSchema.safeParse(input.dueAt ?? null);
+    if (!parsedDueAt.success) {
+      throw new ServiceError("请输入有效的日期（YYYY-MM-DD）", 400, "VALIDATION_ERROR", { dueAt: "请输入有效的日期（YYYY-MM-DD）" });
+    }
     sqlite.prepare(`INSERT INTO tasks (id,title,kind,status,priority,due_at,start_at,completed_at,progress,entity_type,entity_id,notes,created_at,updated_at)
       VALUES (?,?,'task','todo',?,?,NULL,NULL,0,NULL,NULL,?,?,?)`)
-      .run(id, title, input.priority ?? "medium", input.dueAt || null, context, now, now);
+      .run(id, title, input.priority ?? "medium", parsedDueAt.data ?? null, context, now, now);
     updateSearchIndex("tasks", id, title, context ?? "");
     logActivity("create", `${prefix}快速新建任务：${title}`, "tasks", id);
     return { id, type: input.type };

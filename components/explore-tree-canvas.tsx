@@ -93,7 +93,8 @@ export function ExploreTreeCanvas({
   const viewportRef = useRef<HTMLDivElement>(null);
   const [transform, setTransform] = useState({ x: 32, y: 32, zoom: 1 });
   const [dragging, setDragging] = useState(false);
-  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{ dist: number; midX: number; midY: number } | null>(null);
 
   const layout = useMemo(
     () =>
@@ -148,7 +149,7 @@ export function ExploreTreeCanvas({
     return () => window.cancelAnimationFrame(id);
   }, [topic.id, orientation, viewMode, fitToView]);
 
-  function zoomBy(factor: number, clientX?: number, clientY?: number) {
+  const zoomBy = useCallback((factor: number, clientX?: number, clientY?: number) => {
     const el = viewportRef.current;
     setTransform((prev) => {
       const nextZoom = Math.min(1.6, Math.max(0.35, Number((prev.zoom * factor).toFixed(3))));
@@ -166,45 +167,103 @@ export function ExploreTreeCanvas({
         zoom: nextZoom,
       };
     });
-  }
+  }, []);
 
-  function onWheel(e: React.WheelEvent<HTMLDivElement>) {
+  useEffect(() => {
     if (viewMode !== "tree") return;
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.1 : 0.9;
-    zoomBy(factor, e.clientX, e.clientY);
-  }
+    const el = viewportRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.1 : 0.9;
+      zoomBy(factor, e.clientX, e.clientY);
+    };
+    el.addEventListener("wheel", handleWheel, { passive: false });
+    return () => el.removeEventListener("wheel", handleWheel);
+  }, [viewMode, zoomBy]);
 
-  function onMouseDown(e: React.MouseEvent<HTMLDivElement>) {
-    if (viewMode !== "tree" || e.button !== 0) return;
+  function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if (viewMode !== "tree") return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
     const target = e.target as HTMLElement;
     if (target.closest(".explore-node-card, button, a, input, select")) return;
-    dragRef.current = { startX: e.clientX, startY: e.clientY, origX: transform.x, origY: transform.y };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer capture failures
+    }
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointersRef.current.size === 2) {
+      const pts = [...pointersRef.current.values()];
+      const dx = pts[1].x - pts[0].x;
+      const dy = pts[1].y - pts[0].y;
+      pinchRef.current = {
+        dist: Math.hypot(dx, dy) || 1,
+        midX: (pts[0].x + pts[1].x) / 2,
+        midY: (pts[0].y + pts[1].y) / 2,
+      };
+    } else {
+      pinchRef.current = null;
+    }
     setDragging(true);
   }
 
-  useEffect(() => {
-    if (!dragging) return;
-    const onMove = (e: MouseEvent) => {
-      const d = dragRef.current;
-      if (!d) return;
-      setTransform((prev) => ({
-        ...prev,
-        x: d.origX + (e.clientX - d.startX),
-        y: d.origY + (e.clientY - d.startY),
-      }));
-    };
-    const onUp = () => {
-      setDragging(false);
-      dragRef.current = null;
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-  }, [dragging]);
+  function onPointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    if (!pointersRef.current.has(e.pointerId)) return;
+    const prevPos = pointersRef.current.get(e.pointerId)!;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 2) {
+      const pts = [...pointersRef.current.values()];
+      const dx = pts[1].x - pts[0].x;
+      const dy = pts[1].y - pts[0].y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      const last = pinchRef.current;
+      if (last) {
+        const factor = dist / last.dist;
+        const panDx = midX - last.midX;
+        const panDy = midY - last.midY;
+        const el = viewportRef.current;
+        setTransform((prev) => {
+          const nextZoom = Math.min(1.6, Math.max(0.35, Number((prev.zoom * factor).toFixed(3))));
+          if (!el) return { x: prev.x + panDx, y: prev.y + panDy, zoom: nextZoom };
+          const rect = el.getBoundingClientRect();
+          const px = midX - rect.left;
+          const py = midY - rect.top;
+          const worldX = (px - prev.x) / prev.zoom;
+          const worldY = (py - prev.y) / prev.zoom;
+          return {
+            x: px - worldX * nextZoom + panDx,
+            y: py - worldY * nextZoom + panDy,
+            zoom: nextZoom,
+          };
+        });
+      }
+      pinchRef.current = { dist, midX, midY };
+      return;
+    }
+
+    if (pointersRef.current.size === 1) {
+      const dx = e.clientX - prevPos.x;
+      const dy = e.clientY - prevPos.y;
+      setTransform((prev) => ({ ...prev, x: prev.x + dx, y: prev.y + dy }));
+    }
+  }
+
+  function onPointerUpOrCancel(e: React.PointerEvent<HTMLDivElement>) {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) pinchRef.current = null;
+    if (pointersRef.current.size === 0) setDragging(false);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release errors
+    }
+  }
 
   // Outline tree structure for accessible/mobile view.
   const outlineTree = useMemo(() => {
@@ -375,8 +434,10 @@ export function ExploreTreeCanvas({
         <div
           ref={viewportRef}
           className={`explore-viewport ${dragging ? "dragging" : ""}`}
-          onWheel={onWheel}
-          onMouseDown={onMouseDown}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUpOrCancel}
+          onPointerCancel={onPointerUpOrCancel}
         >
           <div
             className="explore-world"

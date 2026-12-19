@@ -25,7 +25,7 @@ export default async function WorkspaceLayout({ children }: { children: React.Re
   return (
     <>
       <style id="workbench-ssr-theme" dangerouslySetInnerHTML={{ __html: buildThemeStyleText(initialTheme) }} />
-      <AppShell workbenchName={workbenchName} email={session.email} displayName={displayName} avatarUrl={hasAvatar ? "/api/profile/avatar" : null} csrf={session.csrfToken} timeZone={timeZone} initialTheme={initialTheme}>{children}</AppShell>
+      <AppShell workbenchName={workbenchName} email={session.email} displayName={displayName} avatarUrl={hasAvatar ? "/api/profile/avatar" : null} csrf={session.csrfToken} timeZone={timeZone} initialTheme={initialTheme} mustChangePassword={session.mustChangePassword}>{children}</AppShell>
     </>
   );
 }

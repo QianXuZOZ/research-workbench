@@ -173,23 +173,45 @@ export function parseArxivAtom(xml: string, arxivId: string): LookedUpLiterature
 }
 
 function findExistingDuplicate(item: LookedUpLiterature): { duplicateId: string | null; duplicateArchived: boolean } {
-  const existingRows = sqlite
-    .prepare("SELECT id, title, year, doi, archived_at FROM literature_items")
-    .all() as { id: string; title: string; year: number | null; doi: string | null; archived_at: string | null }[];
-
   const targetDoi = normalizeDoi(item.doi);
-  const targetTitle = normalizeTitle(item.title);
-
-  for (const row of existingRows) {
-    const rowDoi = normalizeDoi(row.doi);
-    if (targetDoi && rowDoi && targetDoi === rowDoi) {
-      return { duplicateId: row.id, duplicateArchived: Boolean(row.archived_at) };
+  if (targetDoi) {
+    const byDoi = sqlite
+      .prepare("SELECT id, archived_at FROM literature_items WHERE doi = ? LIMIT 1")
+      .get(targetDoi) as { id: string; archived_at: string | null } | undefined;
+    if (byDoi) {
+      return { duplicateId: byDoi.id, duplicateArchived: Boolean(byDoi.archived_at) };
     }
-    if (targetTitle && normalizeTitle(row.title) === targetTitle && (!item.year || !row.year || row.year === item.year)) {
+  }
+
+  const targetTitle = normalizeTitle(item.title);
+  if (!targetTitle) return { duplicateId: null, duplicateArchived: false };
+
+  const candidates = (item.year
+    ? sqlite.prepare("SELECT id, title, year, archived_at FROM literature_items WHERE year IS NULL OR year = ?").all(item.year)
+    : sqlite.prepare("SELECT id, title, year, archived_at FROM literature_items").all()
+  ) as { id: string; title: string; year: number | null; archived_at: string | null }[];
+
+  for (const row of candidates) {
+    if (normalizeTitle(row.title) === targetTitle && (!item.year || !row.year || row.year === item.year)) {
       return { duplicateId: row.id, duplicateArchived: Boolean(row.archived_at) };
     }
   }
   return { duplicateId: null, duplicateArchived: false };
+}
+
+function buildCrossrefUserAgent(): string {
+  const envEmail = process.env.ADMIN_EMAIL?.trim();
+  const dbEmail = !envEmail
+    ? (sqlite.prepare("SELECT email FROM admins LIMIT 1").get() as { email?: string } | undefined)?.email?.trim()
+    : undefined;
+  const candidate = envEmail || dbEmail || "";
+  if (
+    /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(candidate)
+    && !/(?:localhost|\.local|\.test|example\.com)$/i.test(candidate)
+  ) {
+    return `ResearchWorkbench/1.0 (mailto:${candidate})`;
+  }
+  return "ResearchWorkbench/1.0";
 }
 
 export async function lookupLiteratureMetadata(
@@ -210,7 +232,7 @@ export async function lookupLiteratureMetadata(
     let response: Response;
     try {
       response = await fetchImpl(endpoint, {
-        headers: { Accept: "application/json", "User-Agent": "ResearchWorkbench/1.0 (mailto:admin@localhost)" },
+        headers: { Accept: "application/json", "User-Agent": buildCrossrefUserAgent() },
         signal: AbortSignal.timeout(10_000),
       });
     } catch {

@@ -13,7 +13,6 @@ import { RunsCompareModal } from "@/components/runs-compare-modal";
 type Item = Record<string, unknown> & { id: string; title: string };
 
 const PAGE_SIZE = 50;
-const relationCache = new Map<string, Item[]>();
 
 export function ModuleView({ config, initialItems, initialTotal }: { config: ModuleConfig; initialItems: Item[]; initialTotal?: number }) {
   const [items, setItems] = useState<Item[]>(initialItems);
@@ -37,6 +36,7 @@ export function ModuleView({ config, initialItems, initialTotal }: { config: Mod
   const [lookupBusy, setLookupBusy] = useState(false);
   const [lookupNotice, setLookupNotice] = useState("");
   const [relationOptions, setRelationOptions] = useState<Record<string, Item[]>>({});
+  const [relationQueries, setRelationQueries] = useState<Record<string, string>>({});
   const initialLoadSkipped = useRef(false);
 
   const relationFields = useMemo(() => config.fields.filter((field) => field.relation), [config]);
@@ -66,13 +66,7 @@ export function ModuleView({ config, initialItems, initialTotal }: { config: Mod
     for (const field of relationFields) {
       const type = field.relation!.type;
       if (!byType.has(type)) {
-        const cached = relationCache.get(type);
-        byType.set(type, cached
-          ? Promise.resolve(cached)
-          : apiFetch<{ items: Item[] }>(`/api/records/${type}?limit=200`).then((data) => {
-              relationCache.set(type, data.items);
-              return data.items;
-            }));
+        byType.set(type, apiFetch<{ items: Item[] }>(`/api/records/${type}?limit=200`).then((data) => data.items));
       }
     }
     const next: Record<string, Item[]> = {};
@@ -80,6 +74,26 @@ export function ModuleView({ config, initialItems, initialTotal }: { config: Mod
       next[field.key] = await byType.get(field.relation!.type)!;
     }));
     setRelationOptions(next);
+  }
+
+  async function searchRelationField(field: FieldConfig, q: string) {
+    setRelationQueries((prev) => ({ ...prev, [field.key]: q }));
+    const type = field.relation!.type;
+    const qs = new URLSearchParams({ limit: "100" });
+    if (q.trim()) qs.set("q", q.trim());
+    try {
+      const data = await apiFetch<{ items: Item[] }>(`/api/records/${type}?${qs.toString()}`);
+      setRelationOptions((prev) => {
+        const currentId = form[field.key];
+        const existingCurrent = currentId ? (prev[field.key] ?? []).find((item) => item.id === currentId) : undefined;
+        const merged = existingCurrent && !data.items.some((item) => item.id === existingCurrent.id)
+          ? [existingCurrent, ...data.items]
+          : data.items;
+        return { ...prev, [field.key]: merged };
+      });
+    } catch {
+      // Keep existing options on transient search failure
+    }
   }
 
   function openCreate(overrides: Record<string, string> = {}) {
@@ -236,7 +250,6 @@ export function ModuleView({ config, initialItems, initialTotal }: { config: Mod
         method: editing ? "PATCH" : "POST",
         body: JSON.stringify(payload),
       });
-      relationCache.delete(config.type);
       setSheetOpen(false);
       load();
     } catch (e) {
@@ -250,7 +263,6 @@ export function ModuleView({ config, initialItems, initialTotal }: { config: Mod
     setActionError("");
     try {
       await apiFetch(`/api/records/${config.type}/${item.id}`, { method: "PATCH", body: JSON.stringify({ archived: value }) });
-      relationCache.delete(config.type);
       load();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "归档操作失败");
@@ -262,7 +274,6 @@ export function ModuleView({ config, initialItems, initialTotal }: { config: Mod
     setActionError("");
     try {
       await apiFetch(`/api/records/${config.type}/${item.id}`, { method: "DELETE" });
-      relationCache.delete(config.type);
       load();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "删除失败");
@@ -271,13 +282,13 @@ export function ModuleView({ config, initialItems, initialTotal }: { config: Mod
 
   async function batchArchive() {
     setActionError("");
+    const nextArchived = !archived;
     try {
-      await Promise.all([...selected].map((id) => apiFetch(`/api/records/${config.type}/${id}`, { method: "PATCH", body: JSON.stringify({ archived: true }) })));
-      relationCache.delete(config.type);
+      await Promise.all([...selected].map((id) => apiFetch(`/api/records/${config.type}/${id}`, { method: "PATCH", body: JSON.stringify({ archived: nextArchived }) })));
       setSelected(new Set());
       load();
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "批量归档失败");
+      setActionError(e instanceof Error ? e.message : (nextArchived ? "批量归档失败" : "批量恢复失败"));
     }
   }
 
@@ -325,7 +336,12 @@ export function ModuleView({ config, initialItems, initialTotal }: { config: Mod
             <GitCompareArrows size={16} />对比所选运行 ({selected.size})
           </button>
         )}
-        {selected.size > 0 && !archived && <button className="button danger-subtle" onClick={batchArchive}><Archive size={16} />归档 {selected.size} 项</button>}
+        {selected.size > 0 && (
+          <button className={archived ? "button secondary" : "button danger-subtle"} onClick={batchArchive}>
+            {archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}
+            {archived ? `恢复 ${selected.size} 项` : `归档 ${selected.size} 项`}
+          </button>
+        )}
       </div>
 
       {actionError && <p className="form-error settings-error" role="alert">{actionError}</p>}
@@ -491,14 +507,24 @@ export function ModuleView({ config, initialItems, initialTotal }: { config: Mod
                   <label key={field.key} className={field.wide ? "wide" : ""}>
                     <span>{field.label}{field.required && <b>*</b>}</span>
                     {field.relation ? (
-                      <select value={form[field.key] ?? ""} onChange={(e) => updateFormField(field, e.target.value)} required={field.required}>
-                        <option value="">未关联</option>
-                        {relationItems(field).map((option) => (
-                          <option key={option.id} value={option.id}>
-                            {option.title}{option.status ? ` · ${getStatusLabel(field.relation!.type, String(option.status))}` : ""}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="relation-select-wrap">
+                        <input
+                          type="search"
+                          className="relation-search-input"
+                          value={relationQueries[field.key] ?? ""}
+                          onChange={(e) => void searchRelationField(field, e.target.value)}
+                          placeholder={`按关键词检索${field.label}…`}
+                          aria-label={`检索${field.label}`}
+                        />
+                        <select value={form[field.key] ?? ""} onChange={(e) => updateFormField(field, e.target.value)} required={field.required}>
+                          <option value="">未关联</option>
+                          {relationItems(field).map((option) => (
+                            <option key={option.id} value={option.id}>
+                              {option.title}{option.status ? ` · ${getStatusLabel(field.relation!.type, String(option.status))}` : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     ) : field.type === "textarea" ? (
                       <textarea value={form[field.key] ?? ""} onChange={(e) => updateFormField(field, e.target.value)} placeholder={field.placeholder} rows={4} required={field.required} />
                     ) : field.type === "select" ? (

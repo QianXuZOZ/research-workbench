@@ -24,12 +24,14 @@ describe("backup export and staged atomic restore", () => {
     const { BACKUP_SCHEMA_VERSION, createBackupBuffer, restoreBackupFromZip } = await import("@/lib/backup");
     const { searchIndexHits } = await import("@/lib/search");
     const { searchWorkspace } = await import("@/lib/workspace-search");
-    const { saveAppSettings, getAllSettings } = await import("@/lib/app-settings");
+    const { saveAppSettings, getAllSettings, rotateCalendarToken, getOrCreateMcpPreviewSecret } = await import("@/lib/app-settings");
     const { saveWeeklyReview } = await import("@/lib/weekly-review");
 
     expect(BACKUP_SCHEMA_VERSION).toBe(4);
 
     fs.mkdirSync(process.env.UPLOAD_DIR!, { recursive: true });
+    rotateCalendarToken();
+    getOrCreateMcpPreviewSecret();
     saveAppSettings({ workbenchName: "备份工作台", displayName: "备份用户", institution: "电力院", researchDirection: "微电网", timezone: "Asia/Shanghai" });
     const activeProj = createRecord("projects", { title: "有效恢复项目", status: "active" });
     const archivedProj = createRecord("projects", { title: "已归档恢复项目", status: "completed" });
@@ -57,6 +59,9 @@ describe("backup export and staged atomic restore", () => {
     expect(exportedJson.schemaVersion).toBe(4);
     expect(exportedJson.tables.oauth_tokens).toBeUndefined();
     expect(exportedJson.tables.oauth_authorization_codes).toBeUndefined();
+    const exportedSettingKeys = (exportedJson.tables.settings as { key: string }[]).map((row) => row.key);
+    expect(exportedSettingKeys).not.toContain("calendarToken");
+    expect(exportedSettingKeys).not.toContain("mcpPreviewSecret");
     expect(exportedJson.tables.inbox_items?.length).toBe(1);
     expect(exportedJson.tables.weekly_reviews?.length).toBe(1);
     expect(exportedJson.tables.research_topics?.length).toBe(1);

@@ -16,6 +16,7 @@ export async function GET(request: NextRequest) {
       entityId: params.get("entityId"),
       from: params.get("from"),
       to: params.get("to"),
+      archived: params.get("archived") === "true",
       limit: parseBoundedInt(params.get("limit"), 200, 1, 200),
     }),
   });

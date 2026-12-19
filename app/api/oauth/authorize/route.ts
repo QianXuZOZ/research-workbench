@@ -17,6 +17,7 @@ function toParams(form: FormData) {
 export async function POST(request: NextRequest) {
   const session = await getSession();
   if (!session) return Response.json({ error: "login_required" }, { status: 401 });
+  if (session.mustChangePassword) return Response.json({ error: "password_change_required" }, { status: 403 });
 
   const form = await request.formData();
   const csrf = typeof form.get("csrf") === "string" ? String(form.get("csrf")) : "";

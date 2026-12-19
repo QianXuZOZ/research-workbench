@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ShieldCheck, X } from "lucide-react";
 import { getSession } from "@/lib/auth";
@@ -41,6 +42,20 @@ export default async function OAuthAuthorizePage({ searchParams }: { searchParam
     const next = "/oauth/authorize?" + params.toString();
     redirect("/login?next=" + encodeURIComponent(next));
   }
+  if (session.mustChangePassword) {
+    return (
+      <main className="oauth-page">
+        <section className="oauth-card oauth-error-card">
+          <X size={28} />
+          <h1>请先修改初始管理员密码</h1>
+          <p>当前账号仍在使用部署时的初始密码。为保护工作台安全，请先完成首次密码修改，再授权外部 ChatGPT OAuth 连接。</p>
+          <div className="oauth-actions">
+            <Link className="button primary" href="/settings#security">前往修改初始密码</Link>
+          </div>
+        </section>
+      </main>
+    );
+  }
 
   try {
     await validateClientMetadata(request.clientId, request.redirectUri);
@@ -58,7 +73,7 @@ export default async function OAuthAuthorizePage({ searchParams }: { searchParam
       {!request.scopes.includes("workbench.delete") ? (
         <p className="oauth-note">提示：本次客户端未请求删除权限（workbench.delete）。如需授权删除操作，请在 ChatGPT 应用设置中刷新或重建应用后再重新连接。</p>
       ) : null}
-      <p className="oauth-note">访问令牌仅用于这个 MCP 资源；授权可通过失效 OAuth Token 或重新部署密钥来撤销。Codex 的固定 MCP Token 不受此授权影响。</p>
+      <p className="oauth-note">访问令牌仅用于这个 MCP 资源；你随时可在「系统设置 → 登录安全」中查看或一键吊销此 OAuth 授权，修改管理员密码也会自动吊销所有已签发的 OAuth 令牌。Codex 的固定 MCP Token 不受此授权影响。</p>
       <form method="post" action="/api/oauth/authorize" className="oauth-actions">
         <input type="hidden" name="csrf" value={session.csrfToken}/>
         <input type="hidden" name="response_type" value="code"/>

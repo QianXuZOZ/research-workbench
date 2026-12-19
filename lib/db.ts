@@ -4,13 +4,21 @@ import path from "node:path";
 
 const globalForDb = globalThis as unknown as { workbenchSqlite?: Database.Database; workbenchMigrated?: boolean };
 
-const databasePath = path.resolve(process.env.DATABASE_PATH ?? path.join(process.cwd(), "data", "workbench.db"));
-fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+const isBuildPhase = process.env.NEXT_PHASE === "phase-production-build" && !process.env.DATABASE_PATH;
+const databasePath = isBuildPhase
+  ? ":memory:"
+  : path.resolve(process.env.DATABASE_PATH ?? path.join(process.cwd(), "data", "workbench.db"));
+
+if (!isBuildPhase) {
+  fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+}
 
 export const sqlite = globalForDb.workbenchSqlite ?? new Database(databasePath);
 sqlite.pragma("foreign_keys = ON");
-sqlite.pragma("journal_mode = WAL");
-sqlite.pragma("busy_timeout = 5000");
+if (!isBuildPhase) {
+  sqlite.pragma("journal_mode = WAL");
+  sqlite.pragma("busy_timeout = 5000");
+}
 
 if (!globalForDb.workbenchMigrated) {
   sqlite.exec("CREATE TABLE IF NOT EXISTS app_migrations (tag TEXT PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL)");
@@ -30,6 +38,6 @@ if (!globalForDb.workbenchMigrated) {
   globalForDb.workbenchMigrated = true;
 }
 
-if (process.env.NODE_ENV !== "production") globalForDb.workbenchSqlite = sqlite;
+globalForDb.workbenchSqlite = sqlite;
 
 export const databaseFile = databasePath;

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, CalendarDays, Check, CheckCircle2, Circle, Clock3, Flag, ListFilter, Milestone, Pencil, Plus, RefreshCw, Search, ShieldAlert, Trash2, X } from "lucide-react";
+import { AlertTriangle, Archive, ArchiveRestore, CalendarDays, Check, CheckCircle2, Circle, Clock3, Flag, ListFilter, Milestone, Pencil, Plus, RefreshCw, Search, ShieldAlert, Trash2, X } from "lucide-react";
 import { apiFetch, formatDate, todayInAppTimeZone } from "@/lib/client-api";
 import { moduleLabels, modules, taskPriorityLabel } from "@/lib/module-config";
 import type { TaskItem } from "@/lib/task-data";
@@ -12,6 +12,12 @@ import { EmptyState } from "@/components/empty-state";
 const columns = [["todo", "待开始", Circle], ["doing", "进行中", Clock3], ["blocked", "受阻", Flag], ["done", "已完成", CheckCircle2]] as const;
 const emptyForm = { title: "", kind: "task", status: "todo", priority: "medium", dueAt: "", progress: "0", entityType: "", entityId: "", notes: "" };
 
+function taskEntityHref(entityType: string, entityId: string) {
+  if (entityType === "topics") return `/explore?topicId=${entityId}`;
+  if (entityType === "steps") return `/explore?stepId=${entityId}`;
+  return `/${entityType}/${entityId}`;
+}
+
 export function TasksView({ initialTasks }: { initialTasks: TaskItem[] }) {
   const [tasks, setTasks] = useState<TaskItem[]>(initialTasks);
   const [loading, setLoading] = useState(false);
@@ -19,6 +25,7 @@ export function TasksView({ initialTasks }: { initialTasks: TaskItem[] }) {
   const [actionError, setActionError] = useState("");
   const [query, setQuery] = useState("");
   const [overdueOnly, setOverdueOnly] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<TaskItem | null>(null);
   const [busy, setBusy] = useState(false);
@@ -28,10 +35,13 @@ export function TasksView({ initialTasks }: { initialTasks: TaskItem[] }) {
   const [relationsLoading, setRelationsLoading] = useState<Record<string, boolean>>({});
   const relationsLoaded = useRef<Set<string>>(new Set());
 
-  const load = useCallback((filterOverdue = overdueOnly) => {
+  const load = useCallback((filterOverdue = overdueOnly, archivedMode = showArchived) => {
     setLoading(true);
     setLoadError("");
-    const queryStr = filterOverdue ? "?filter=overdue" : "";
+    const params = new URLSearchParams();
+    if (filterOverdue && !archivedMode) params.set("filter", "overdue");
+    if (archivedMode) params.set("archived", "true");
+    const queryStr = params.toString() ? `?${params.toString()}` : "";
     apiFetch<{ items: TaskItem[] }>(`/api/tasks${queryStr}`)
       .then((data) => {
         setTasks(data.items);
@@ -41,13 +51,14 @@ export function TasksView({ initialTasks }: { initialTasks: TaskItem[] }) {
         setLoadError(e instanceof Error ? e.message : "任务加载失败");
         setLoading(false);
       });
-  }, [overdueOnly]);
+  }, [overdueOnly, showArchived]);
 
   const ensureRelations = useCallback((entityType: string) => {
-    if (!entityType || relationsLoaded.current.has(entityType)) return;
+    if (!entityType || entityType === "steps" || relationsLoaded.current.has(entityType)) return;
     relationsLoaded.current.add(entityType);
     setRelationsLoading((prev) => ({ ...prev, [entityType]: true }));
-    apiFetch<{ items: Record<string, unknown>[] }>(`/api/records/${entityType}?limit=200`)
+    const endpoint = entityType === "topics" ? "/api/explore/topics" : `/api/records/${entityType}?limit=200`;
+    apiFetch<{ items: Record<string, unknown>[] }>(endpoint)
       .then((data) => setRelations((prev) => ({ ...prev, [entityType]: data.items })))
       .catch(() => {
         relationsLoaded.current.delete(entityType);
@@ -162,10 +173,42 @@ export function TasksView({ initialTasks }: { initialTasks: TaskItem[] }) {
     }
   }
 
+  async function toggleArchiveTask(task: TaskItem, nextArchived: boolean) {
+    setActionError("");
+    try {
+      await apiFetch(`/api/tasks/${task.id}`, { method: "PATCH", body: JSON.stringify({ archived: nextArchived }) });
+      load();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "归档操作失败");
+    }
+  }
+
+  async function archiveDoneTasks() {
+    const doneTasks = tasks.filter((task) => task.status === "done");
+    if (!doneTasks.length) return;
+    if (!confirm(`确定归档当前可见的 ${doneTasks.length} 项已完成任务？`)) return;
+    setActionError("");
+    try {
+      await Promise.all(
+        doneTasks.map((task) => apiFetch(`/api/tasks/${task.id}`, { method: "PATCH", body: JSON.stringify({ archived: true }) })),
+      );
+      load();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "批量归档已完成任务失败");
+    }
+  }
+
   function toggleOverdue() {
     const next = !overdueOnly;
     setOverdueOnly(next);
-    load(next);
+    load(next, showArchived);
+  }
+
+  function toggleShowArchived() {
+    const next = !showArchived;
+    setShowArchived(next);
+    if (next) setOverdueOnly(false);
+    load(false, next);
   }
 
   const today = todayInAppTimeZone();
@@ -191,11 +234,22 @@ export function TasksView({ initialTasks }: { initialTasks: TaskItem[] }) {
       <div className="task-toolbar">
         <div className="list-toolbar">
           <div className="filter-search"><Search size={17} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索任务…" /></div>
-          <button className={`button toggle ${overdueOnly ? "active" : ""}`} onClick={toggleOverdue}>
-            <AlertTriangle size={15} />仅看逾期
+          {!showArchived && (
+            <button className={`button toggle ${overdueOnly ? "active" : ""}`} onClick={toggleOverdue}>
+              <AlertTriangle size={15} />仅看逾期
+            </button>
+          )}
+          <button className={`button toggle ${showArchived ? "active" : ""}`} onClick={toggleShowArchived}>
+            {showArchived ? <ArchiveRestore size={15} /> : <Archive size={15} />}
+            {showArchived ? "查看当前" : "已归档"}
           </button>
+          {!showArchived && tasks.some((t) => t.status === "done") && (
+            <button className="button secondary" onClick={() => void archiveDoneTasks()}>
+              <Archive size={15} />归档已完成
+            </button>
+          )}
         </div>
-        <span><ListFilter size={16} />{filtered.filter((task) => task.status !== "done").length} 项待推进</span>
+        <span><ListFilter size={16} />{showArchived ? `已归档 ${filtered.length} 项` : `${filtered.filter((task) => task.status !== "done").length} 项待推进`}</span>
       </div>
 
       {actionError && <p className="form-error settings-error" role="alert">{actionError}</p>}
@@ -223,6 +277,14 @@ export function TasksView({ initialTasks }: { initialTasks: TaskItem[] }) {
                           {task.kind === "milestone" && <span className="kind-chip"><Milestone size={13} />里程碑</span>}
                           <div className="task-card-icons">
                             <button className="icon-button" onClick={() => openEdit(task)} aria-label="编辑任务"><Pencil size={13} /></button>
+                            <button
+                              className="icon-button"
+                              onClick={() => void toggleArchiveTask(task, !showArchived)}
+                              aria-label={showArchived ? "恢复任务" : "归档任务"}
+                              title={showArchived ? "恢复任务" : "归档任务"}
+                            >
+                              {showArchived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+                            </button>
                             <button className="icon-button danger" onClick={() => remove(task)} aria-label="删除任务"><Trash2 size={14} /></button>
                           </div>
                         </div>
@@ -231,7 +293,7 @@ export function TasksView({ initialTasks }: { initialTasks: TaskItem[] }) {
                         <div className="task-card-meta">
                           <span className={overdue ? "overdue" : ""}><CalendarDays size={14} />{due ? formatDate(due) : "未设日期"}</span>
                           {entityType && entityId ? (
-                            <Link className="task-entity-link" href={`/${entityType}/${entityId}`}>
+                            <Link className="task-entity-link" href={taskEntityHref(entityType, entityId)}>
                               {moduleLabels[entityType] ?? entityType}{task.entityTitle ? ` · ${task.entityTitle}` : ""}
                             </Link>
                           ) : (
@@ -286,12 +348,14 @@ export function TasksView({ initialTasks }: { initialTasks: TaskItem[] }) {
                   <select value={form.entityType} onChange={(e) => setForm({ ...form, entityType: e.target.value, entityId: "" })}>
                     <option value="">独立任务</option>
                     {Object.values(modules).map((module) => <option key={module.type} value={module.type}>{module.singular}</option>)}
+                    <option value="topics">论文题目</option>
+                    {form.entityType === "steps" && <option value="steps">研究步骤</option>}
                   </select>
                 </label>
                 <label className="wide">
                   <span>关联记录</span>
-                  <select value={form.entityId} onChange={(e) => setForm({ ...form, entityId: e.target.value })} disabled={!form.entityType}>
-                    <option value="">{form.entityType && relationsLoading[form.entityType] ? "正在加载…" : "请选择"}</option>
+                  <select value={form.entityId} onChange={(e) => setForm({ ...form, entityId: e.target.value })} disabled={!form.entityType || form.entityType === "steps"}>
+                    <option value="">{form.entityType && relationsLoading[form.entityType] ? "正在加载…" : form.entityType === "steps" ? (editing?.entityTitle ? String(editing.entityTitle) : "已关联研究步骤") : "请选择"}</option>
                     {(relations[form.entityType] ?? []).map((item) => <option key={String(item.id)} value={String(item.id)}>{String(item.title)}</option>)}
                   </select>
                 </label>

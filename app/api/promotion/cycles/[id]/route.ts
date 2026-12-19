@@ -3,14 +3,14 @@ import { z } from "zod";
 import { logActivity } from "@/lib/activity";
 import { sqlite } from "@/lib/db";
 import { requireApiSession } from "@/lib/security";
-import { jsonError, nowIso } from "@/lib/utils";
+import { jsonError, nowIso, optionalDateSchema } from "@/lib/utils";
 
 const patchSchema = z.object({
   title: z.string().trim().min(1, "请输入周期名称").max(200).optional(),
   targetRole: z.string().trim().max(200).nullable().optional(),
   status: z.enum(["planning", "active", "submitted", "completed"]).optional(),
-  startsAt: z.string().trim().max(40).nullable().optional(),
-  dueAt: z.string().trim().max(40).nullable().optional(),
+  startsAt: optionalDateSchema,
+  dueAt: optionalDateSchema,
   notes: z.string().max(5000).nullable().optional(),
 }).strict();
 

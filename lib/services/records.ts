@@ -5,12 +5,12 @@ import { getAppTimeZone } from "@/lib/app-settings";
 import { sqlite } from "@/lib/db";
 import { fromDatabase, isRecordType, parentRelationColumns, recordLabels, recordSchemas, recordTables, toDatabase, type RecordType } from "@/lib/records";
 import { saveRevision } from "@/lib/revisions";
-import { deleteSearchIndex, updateSearchIndex } from "@/lib/search";
+import { buildRecordSearchBody, deleteSearchIndex, updateSearchIndex } from "@/lib/search";
 import { entityExists } from "@/lib/services/links";
 import { ServiceError, calendarDateInTimeZone, normalizeDoi, nowIso, resolveSafePath } from "@/lib/utils";
 
 function searchBodyForRecord(data: Record<string, unknown>) {
-  return Object.values(data).filter((value) => typeof value === "string").join(" ");
+  return buildRecordSearchBody(data);
 }
 
 export function prepareRecordData(type: RecordType, raw: unknown) {
@@ -147,11 +147,16 @@ export function deleteRecordInTransaction(type: RecordType, id: string, actor: "
   const row = sqlite.prepare(`SELECT title FROM ${recordTables[type]} WHERE id = ?`).get(id) as { title: string } | undefined;
   if (!row) throw new ServiceError("记录不存在", 404, "NOT_FOUND");
   const files = sqlite.prepare("SELECT storage_name FROM attachments WHERE entity_type = ? AND entity_id = ?").all(type, id) as { storage_name: string }[];
+  const deletedFiles = files.map((file) => file.storage_name);
   const childTasks = sqlite.prepare("SELECT id FROM tasks WHERE entity_type = ? AND entity_id = ?").all(type, id) as { id: string }[];
   const prefix = actor === "mcp" ? "MCP " : "";
 
   for (const task of childTasks) {
+    const taskFiles = sqlite.prepare("SELECT storage_name FROM attachments WHERE entity_type = 'tasks' AND entity_id = ?").all(task.id) as { storage_name: string }[];
+    for (const file of taskFiles) deletedFiles.push(file.storage_name);
     deleteSearchIndex("tasks", task.id);
+    sqlite.prepare("DELETE FROM attachments WHERE entity_type = 'tasks' AND entity_id = ?").run(task.id);
+    sqlite.prepare("DELETE FROM record_tags WHERE entity_type = 'tasks' AND entity_id = ?").run(task.id);
     sqlite.prepare("DELETE FROM record_revisions WHERE entity_type = 'tasks' AND entity_id = ?").run(task.id);
     sqlite.prepare("DELETE FROM research_links WHERE (source_type = 'tasks' AND source_id = ?) OR (target_type = 'tasks' AND target_id = ?)").run(task.id, task.id);
     sqlite.prepare("DELETE FROM promotion_evidence_links WHERE entity_type = 'tasks' AND entity_id = ?").run(task.id);
@@ -169,7 +174,7 @@ export function deleteRecordInTransaction(type: RecordType, id: string, actor: "
   deleteSearchIndex(type, id);
   logActivity("delete", `${prefix}删除${recordLabels[type]}：${row.title}`, type, id);
 
-  return { id, title: row.title, deletedFiles: files.map((file) => file.storage_name) };
+  return { id, title: row.title, deletedFiles };
 }
 
 export function deleteRecordsInTransaction(type: RecordType, ids: string[], actor: "user" | "mcp" = "user") {

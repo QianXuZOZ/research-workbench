@@ -1,8 +1,10 @@
+import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { sqlite } from "@/lib/db";
 import { isValidTimeZone, nowIso } from "@/lib/utils";
 
 export const DEFAULT_WORKBENCH_NAME = "电研工作台";
+export const SECRET_SETTING_KEYS = new Set(["calendarToken", "mcpPreviewSecret"]);
 
 const envTimeZone = process.env.APP_TIMEZONE?.trim();
 
@@ -50,11 +52,29 @@ export function getWorkbenchName() {
 export function getAllSettings(): AppSettings {
   const rows = sqlite.prepare("SELECT key,value FROM settings").all() as { key: string; value: string }[];
   const raw = Object.fromEntries(rows.map((row) => [row.key, row.value]));
-  delete raw.calendarToken;
+  for (const secretKey of SECRET_SETTING_KEYS) {
+    delete raw[secretKey];
+  }
   const merged = { ...DEFAULT_SETTINGS, ...raw };
   if (!isValidTimeZone(merged.timezone)) merged.timezone = DEFAULT_SETTINGS.timezone;
   if (!merged.workbenchName?.trim()) merged.workbenchName = DEFAULT_WORKBENCH_NAME;
   return merged;
+}
+
+export function getOrCreateMcpPreviewSecret(): string {
+  const existing = getAppSetting("mcpPreviewSecret", "").trim();
+  if (existing.length >= 64) return existing;
+  const generated = randomBytes(32).toString("hex");
+  const now = nowIso();
+  sqlite.prepare(
+    "INSERT INTO settings (key,value,updated_at) VALUES ('mcpPreviewSecret',?,?) ON CONFLICT(key) DO NOTHING",
+  ).run(generated, now);
+  const stored = getAppSetting("mcpPreviewSecret", "").trim();
+  if (stored.length >= 64) return stored;
+  sqlite.prepare(
+    "INSERT INTO settings (key,value,updated_at) VALUES ('mcpPreviewSecret',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+  ).run(generated, now);
+  return generated;
 }
 
 export function getCalendarToken(): string | null {

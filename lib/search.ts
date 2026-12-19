@@ -1,4 +1,5 @@
 import { sqlite } from "@/lib/db";
+import { fromDatabase, recordTables, recordTypes } from "@/lib/records";
 import { escapeLike } from "@/lib/utils";
 
 export type SearchSegment = { text: string; highlight: boolean };
@@ -6,9 +7,49 @@ export type SearchHit = { entityType: string; entityId: string; title: string; s
 
 const SENTINEL_START = "\u0002";
 const SENTINEL_END = "\u0003";
+const IGNORED_SEARCH_KEYS = new Set(["id", "title", "createdAt", "updatedAt", "archivedAt"]);
 
 export function cleanSearchText(value: string) {
   return value.replaceAll(SENTINEL_START, "").replaceAll(SENTINEL_END, "");
+}
+
+export function buildRecordSearchBody(data: Record<string, unknown>): string {
+  return Object.entries(data)
+    .filter(([key, value]) => !IGNORED_SEARCH_KEYS.has(key) && typeof value === "string" && value.trim().length > 0)
+    .map(([, value]) => String(value))
+    .join(" ");
+}
+
+export function extractMatchCenteredSnippet(body: string, terms: string[], windowChars = 220, title = ""): string {
+  const clean = body.trim();
+  if (!clean) return "";
+  if (clean.length <= windowChars) return clean;
+  const lowerBody = clean.toLowerCase();
+  const lowerTitle = title.toLowerCase();
+  const nonTitleTerms = terms.filter((t) => !lowerTitle.includes(t.toLowerCase()));
+  const targetTerms = nonTitleTerms.length > 0 ? nonTitleTerms : terms;
+
+  let earliest = -1;
+  for (const term of targetTerms) {
+    const idx = lowerBody.indexOf(term.toLowerCase());
+    if (idx >= 0 && (earliest < 0 || idx < earliest)) {
+      earliest = idx;
+    }
+  }
+  if (earliest < 0 && targetTerms !== terms) {
+    for (const term of terms) {
+      const idx = lowerBody.indexOf(term.toLowerCase());
+      if (idx >= 0 && (earliest < 0 || idx < earliest)) {
+        earliest = idx;
+      }
+    }
+  }
+  if (earliest < 0) return `${clean.slice(0, windowChars)}…`;
+  const start = Math.max(0, earliest - 60);
+  const end = Math.min(clean.length, start + windowChars);
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < clean.length ? "…" : "";
+  return `${prefix}${clean.slice(start, end)}${suffix}`;
 }
 
 export function updateSearchIndex(entityType: string, entityId: string, title: string, body: string) {
@@ -71,62 +112,68 @@ export function searchIndexHits(rawQuery: string, limit = 20): SearchHit[] {
   const hasShortTerm = terms.some((term) => Array.from(term).length < 3);
 
   if (hasShortTerm) {
-    const escaped = `%${escapeLike(query)}%`;
+    const clause = terms.map(() => "(title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')").join(" AND ");
+    const params = terms.flatMap((term) => {
+      const pattern = `%${escapeLike(term)}%`;
+      return [pattern, pattern];
+    });
     const rows = sqlite.prepare(
-      "SELECT entity_type AS entityType, entity_id AS entityId, title, substr(body, 1, 220) AS snippet FROM search_index WHERE title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' LIMIT ?",
-    ).all(escaped, escaped, safeLimit) as { entityType: string; entityId: string; title: string; snippet: string }[];
-    return rows.map((row) => ({
-      entityType: row.entityType,
-      entityId: row.entityId,
-      title: row.title,
-      snippet: row.snippet,
-      segments: splitTermSegments(row.snippet, terms),
-    }));
+      `SELECT entity_type AS entityType, entity_id AS entityId, title, body FROM search_index WHERE ${clause} LIMIT ?`,
+    ).all(...params, safeLimit) as { entityType: string; entityId: string; title: string; body: string }[];
+    return rows.map((row) => {
+      const snippet = extractMatchCenteredSnippet(row.body ?? "", terms, 220, row.title ?? "");
+      return {
+        entityType: row.entityType,
+        entityId: row.entityId,
+        title: row.title,
+        snippet,
+        segments: splitTermSegments(snippet, terms),
+      };
+    });
   }
 
   const ftsQuery = terms.map((term) => `"${term.replaceAll('"', '""')}"*`).join(" AND ");
   const rows = sqlite.prepare(
-    `SELECT entity_type AS entityType, entity_id AS entityId, title, snippet(search_index, 3, ?, ?, '…', 48) AS rawSnippet FROM search_index WHERE search_index MATCH ? LIMIT ?`,
-  ).all(SENTINEL_START, SENTINEL_END, ftsQuery, safeLimit) as { entityType: string; entityId: string; title: string; rawSnippet: string }[];
+    `SELECT entity_type AS entityType, entity_id AS entityId, title, body FROM search_index WHERE search_index MATCH ? LIMIT ?`,
+  ).all(ftsQuery, safeLimit) as { entityType: string; entityId: string; title: string; body: string }[];
 
   return rows.map((row) => {
-    const { snippet, segments } = parseSentinelSegments(row.rawSnippet ?? "");
+    const snippet = extractMatchCenteredSnippet(row.body ?? "", terms, 220, row.title ?? "");
     return {
       entityType: row.entityType,
       entityId: row.entityId,
       title: row.title,
       snippet,
-      segments,
+      segments: splitTermSegments(snippet, terms),
     };
   });
 }
-
-const searchableDefinitions = [
-  ["projects", "projects", ["summary", "notes", "keywords"]],
-  ["papers", "papers", ["abstract", "notes", "keywords"]],
-  ["literature_items", "literature", ["abstract", "notes", "keywords"]],
-  ["research_questions", "questions", ["context", "success_criteria", "notes", "keywords"]],
-  ["hypotheses", "hypotheses", ["rationale", "prediction", "notes", "keywords"]],
-  ["experiments", "experiments", ["method", "platform", "variables", "notes", "keywords"]],
-  ["experiment_runs", "runs", ["parameters", "result_summary", "notes", "keywords"]],
-  ["findings", "findings", ["claim", "evidence", "notes", "keywords"]],
-  ["artifacts", "artifacts", ["location", "notes", "keywords"]],
-  ["patents", "patents", ["abstract", "notes", "keywords"]],
-  ["growth_items", "growth", ["evidence", "notes", "keywords"]],
-  ["tasks", "tasks", ["notes"]],
-  ["research_topics", "topics", ["summary", "background", "target_venue", "keywords", "notes"]],
-] as const;
 
 export function rebuildSearchIndex() {
   sqlite.transaction(() => {
     sqlite.prepare("DELETE FROM search_index").run();
     const insert = sqlite.prepare("INSERT INTO search_index (entity_type, entity_id, title, body) VALUES (?, ?, ?, ?)");
-    for (const [table, type, fields] of searchableDefinitions) {
-      const rows = sqlite.prepare(`SELECT * FROM ${table} WHERE archived_at IS NULL`).all() as Record<string, unknown>[];
+    for (const type of recordTypes) {
+      const rows = sqlite.prepare(`SELECT * FROM ${recordTables[type]} WHERE archived_at IS NULL`).all() as Record<string, unknown>[];
       for (const row of rows) {
-        const body = fields.map((field) => String(row[field] ?? "")).filter(Boolean).join(" ");
+        const camel = fromDatabase(type, row);
+        const body = buildRecordSearchBody(camel);
         insert.run(type, String(row.id), cleanSearchText(String(row.title ?? "")), cleanSearchText(body));
       }
+    }
+    const taskRows = sqlite.prepare("SELECT id, title, notes FROM tasks WHERE archived_at IS NULL").all() as Record<string, unknown>[];
+    for (const row of taskRows) {
+      insert.run("tasks", String(row.id), cleanSearchText(String(row.title ?? "")), cleanSearchText(String(row.notes ?? "")));
+    }
+    const topicRows = sqlite.prepare(
+      "SELECT id, title, summary, background, target_venue, keywords, notes FROM research_topics WHERE archived_at IS NULL",
+    ).all() as Record<string, unknown>[];
+    for (const row of topicRows) {
+      const body = ["summary", "background", "target_venue", "keywords", "notes"]
+        .map((field) => String(row[field] ?? ""))
+        .filter(Boolean)
+        .join(" ");
+      insert.run("topics", String(row.id), cleanSearchText(String(row.title ?? "")), cleanSearchText(body));
     }
     const stepRows = sqlite.prepare(
       `SELECT s.id, s.title, s.goal, s.plan, s.success_criteria, s.result, s.feasibility_reason, s.evidence

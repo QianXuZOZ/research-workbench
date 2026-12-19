@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Archive, ArchiveRestore, ArrowLeft, Check, CheckSquare2, Download, Eye, FileArchive, GitCompareArrows, History, Link2, LoaderCircle, Paperclip, Pencil, Plus, RotateCcw, Trash2, UploadCloud, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, Check, CheckSquare2, Download, Eye, FileArchive, GitCompareArrows, History, Link2, LoaderCircle, Paperclip, Pencil, Plus, RotateCcw, Tag, Trash2, UploadCloud, X } from "lucide-react";
 import { apiFetch, formatBytes, formatDate } from "@/lib/client-api";
 import { FieldConfig, ModuleConfig, getStatusLabel, moduleLabels, modules, taskPriorityLabel } from "@/lib/module-config";
 import { MarkdownContent } from "@/components/markdown-content";
@@ -35,8 +35,11 @@ export function RecordDetail({ config, id, initialData }: { config: ModuleConfig
   const fileRef = useRef<HTMLInputElement>(null);
 
   const [linkType, setLinkType] = useState(config.type === "projects" ? "papers" : "projects");
+  const [linkSearch, setLinkSearch] = useState("");
   const [linkOptions, setLinkOptions] = useState<Record<string, unknown>[]>([]);
   const [linkId, setLinkId] = useState("");
+  const [tags, setTags] = useState<{ id: string; name: string; color: string }[]>([]);
+  const [tagInput, setTagInput] = useState("");
 
   const [editOpen, setEditOpen] = useState(false);
   const [form, setForm] = useState<Record<string, string>>({});
@@ -60,25 +63,27 @@ export function RecordDetail({ config, id, initialData }: { config: ModuleConfig
 
   useEffect(() => {
     let cancelled = false;
-    const run = () => apiFetch<{ items: Record<string, unknown>[] }>(`/api/records/${linkType}?limit=200`)
-      .then((result) => {
-        if (!cancelled) {
-          setLinkOptions(result.items.filter((item) => String(item.id) !== id));
-          setLinkId("");
-        }
-      })
-      .catch(() => { if (!cancelled) setLinkOptions([]); });
-    const windowWithIdle = window as Window & {
-      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (windowWithIdle.requestIdleCallback) {
-      const handle = windowWithIdle.requestIdleCallback(run, { timeout: 800 });
-      return () => { cancelled = true; windowWithIdle.cancelIdleCallback?.(handle); };
-    }
-    const handle = window.setTimeout(run, 200);
-    return () => { cancelled = true; window.clearTimeout(handle); };
-  }, [linkType, id]);
+    const qs = new URLSearchParams({ limit: "100" });
+    if (linkSearch.trim()) qs.set("q", linkSearch.trim());
+    const timer = window.setTimeout(() => {
+      apiFetch<{ items: Record<string, unknown>[] }>(`/api/records/${linkType}?${qs.toString()}`)
+        .then((result) => {
+          if (!cancelled) {
+            setLinkOptions(result.items.filter((item) => String(item.id) !== id));
+          }
+        })
+        .catch(() => { if (!cancelled) setLinkOptions([]); });
+    }, linkSearch.trim() ? 180 : 120);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [linkType, linkSearch, id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<{ items: { id: string; name: string; color: string }[] }>(`/api/tags?entityType=${encodeURIComponent(config.type)}&entityId=${encodeURIComponent(id)}`)
+      .then((res) => { if (!cancelled) setTags(res.items ?? []); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [config.type, id]);
 
   useEffect(() => {
     if (!editOpen || !relationFields.length) return;
@@ -299,6 +304,28 @@ export function RecordDetail({ config, id, initialData }: { config: ModuleConfig
     }
   }
 
+  async function saveTags(nextNames: string[]) {
+    setActionError("");
+    try {
+      const res = await apiFetch<{ items: { id: string; name: string; color: string }[] }>("/api/tags", {
+        method: "PUT",
+        body: JSON.stringify({ entityType: config.type, entityId: id, tags: nextNames }),
+      });
+      setTags(res.items ?? []);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "更新标签失败");
+    }
+  }
+
+  async function addTag(e: React.FormEvent) {
+    e.preventDefault();
+    const cleaned = tagInput.trim();
+    if (!cleaned) return;
+    const parts = cleaned.split(/[;；,，]/).map((s) => s.trim()).filter(Boolean);
+    await saveTags([...tags.map((t) => t.name), ...parts]);
+    setTagInput("");
+  }
+
   const revisionChanges = useMemo(() => {
     if (!selectedRevision || !data) return [];
     try {
@@ -495,13 +522,43 @@ export function RecordDetail({ config, id, initialData }: { config: ModuleConfig
           </section>
 
           <section className="side-section">
+            <div className="section-row"><div><h2>结构化标签</h2><p>跨模块复用标签</p></div></div>
+            <div className="tag-chips-bar">
+              {tags.length ? tags.map((tag) => (
+                <span key={tag.id} className="tag-chip">
+                  <Tag size={12} />
+                  {tag.name}
+                  <button
+                    type="button"
+                    aria-label={`移除标签 ${tag.name}`}
+                    onClick={() => void saveTags(tags.filter((t) => t.id !== tag.id).map((t) => t.name))}
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              )) : <p className="subtle-empty">暂无标签。</p>}
+            </div>
+            <form className="tag-add-form" onSubmit={addTag}>
+              <input value={tagInput} onChange={(e) => setTagInput(e.target.value)} placeholder="添加标签（可逗号分隔）…" maxLength={80} />
+              <button type="submit" className="button secondary" disabled={!tagInput.trim()}>添加</button>
+            </form>
+          </section>
+
+          <section className="side-section">
             <div className="section-row"><div><h2>关联成果</h2><p>建立研究链路</p></div></div>
             <div className="link-builder">
-              <select value={linkType} onChange={(e) => setLinkType(e.target.value)}>
+              <select value={linkType} onChange={(e) => { setLinkType(e.target.value); setLinkId(""); setLinkSearch(""); }}>
                 {Object.values(modules).map((module) => (
                   <option value={module.type} key={module.type}>{module.singular}</option>
                 ))}
               </select>
+              <input
+                type="search"
+                value={linkSearch}
+                onChange={(e) => setLinkSearch(e.target.value)}
+                placeholder="输入标题筛选目标记录…"
+                aria-label="筛选目标关联记录"
+              />
               <select value={linkId} onChange={(e) => setLinkId(e.target.value)}>
                 <option value="">选择记录</option>
                 {linkOptions.map((item) => <option value={String(item.id)} key={String(item.id)}>{String(item.title)}</option>)}

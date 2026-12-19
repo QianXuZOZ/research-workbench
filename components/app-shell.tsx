@@ -9,6 +9,7 @@ import { moduleLabels } from "@/lib/module-config";
 import { WebMcpTools } from "@/components/webmcp-tools";
 import { applyThemeConfig, readStoredThemeConfig } from "@/lib/theme-client";
 import type { ThemeConfig } from "@/lib/theme-presets";
+import { useFocusTrap } from "@/lib/use-focus-trap";
 import { QuickCaptureDialog } from "@/components/quick-capture-dialog";
 
 type NavItem = readonly [string, string, LucideIcon];
@@ -103,7 +104,7 @@ function searchResultHref(item: SearchResult) {
   return `/${entityPath[item.entityType] ?? item.entityType}/${item.entityId}`;
 }
 
-export function AppShell({ children, workbenchName, email, displayName, avatarUrl, csrf, timeZone, initialTheme }: { children: React.ReactNode; workbenchName: string; email: string; displayName: string; avatarUrl: string | null; csrf: string; timeZone: string; initialTheme: ThemeConfig }) {
+export function AppShell({ children, workbenchName, email, displayName, avatarUrl, csrf, timeZone, initialTheme, mustChangePassword = false }: { children: React.ReactNode; workbenchName: string; email: string; displayName: string; avatarUrl: string | null; csrf: string; timeZone: string; initialTheme: ThemeConfig; mustChangePassword?: boolean }) {
   const pathname = usePathname();
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -116,7 +117,10 @@ export function AppShell({ children, workbenchName, email, displayName, avatarUr
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
+  const [activeIndex, setActiveIndex] = useState(0);
   const searchRef = useRef<HTMLInputElement>(null);
+  const searchDialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(searchOpen, searchDialogRef);
 
   useEffect(() => {
     const config = readStoredThemeConfig(initialTheme);
@@ -146,6 +150,12 @@ export function AppShell({ children, workbenchName, email, displayName, avatarUr
   }, []);
 
   useEffect(() => { setPendingHref(null); }, [pathname]);
+
+  useEffect(() => {
+    if (mustChangePassword && pathname !== "/settings") {
+      router.replace("/settings#security");
+    }
+  }, [mustChangePassword, pathname, router]);
 
   useEffect(() => {
     try {
@@ -190,12 +200,19 @@ export function AppShell({ children, workbenchName, email, displayName, avatarUr
   useEffect(() => {
     if (!searchOpen || query.trim().length < 2) {
       setResults([]);
+      setActiveIndex(0);
       return;
     }
     const timer = setTimeout(() => {
       apiFetch<{ items: SearchResult[] }>(`/api/search?q=${encodeURIComponent(query)}`)
-        .then((data) => setResults(data.items))
-        .catch(() => setResults([]));
+        .then((data) => {
+          setResults(data.items);
+          setActiveIndex(0);
+        })
+        .catch(() => {
+          setResults([]);
+          setActiveIndex(0);
+        });
     }, 220);
     return () => clearTimeout(timer);
   }, [query, searchOpen]);
@@ -328,29 +345,71 @@ export function AppShell({ children, workbenchName, email, displayName, avatarUr
             <button className="icon-button" onClick={toggleTheme} aria-label={dark ? "切换浅色模式" : "切换深色模式"}>{dark ? <Sun size={19} /> : <Moon size={19} />}</button>
           </div>
         </header>
+        {mustChangePassword && (
+          <div className="security-alert-banner" role="alert">
+            <span>安全提示：当前账号仍在使用部署时的初始管理员密码，请立即修改密码以解锁全部工作台与外部 OAuth 授权功能。</span>
+            <Link className="button primary explore-mini-btn" href="/settings#security">立即修改密码</Link>
+          </div>
+        )}
         <div className="page-stage">{children}</div>
       </div>
       <QuickCaptureDialog open={quickOpen} onClose={() => setQuickOpen(false)} onSaved={() => { router.refresh(); window.dispatchEvent(new Event("workbench-data-changed")); }} />
       {searchOpen && (
         <div className="command-overlay" role="dialog" aria-modal="true" aria-label="全局搜索" onMouseDown={(e) => e.target === e.currentTarget && setSearchOpen(false)}>
-          <div className="command-panel">
+          <div className="command-panel" ref={searchDialogRef}>
             <div className="command-input">
               <Search size={20} />
-              <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="输入至少两个字符…" />
+              <input
+                ref={searchRef}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (!results.length) return;
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setActiveIndex((prev) => (prev + 1) % results.length);
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setActiveIndex((prev) => (prev - 1 + results.length) % results.length);
+                  } else if (e.key === "Home") {
+                    e.preventDefault();
+                    setActiveIndex(0);
+                  } else if (e.key === "End") {
+                    e.preventDefault();
+                    setActiveIndex(results.length - 1);
+                  } else if (e.key === "Enter") {
+                    const selected = results[activeIndex];
+                    if (selected) {
+                      e.preventDefault();
+                      setSearchOpen(false);
+                      router.push(searchResultHref(selected));
+                    }
+                  }
+                }}
+                placeholder="输入至少两个字符…（↑↓ 选择，Enter 跳转）"
+              />
               <button className="icon-button" onClick={() => setSearchOpen(false)} aria-label="关闭"><X size={18} /></button>
             </div>
-            <div className="command-results">
+            <div className="command-results" role="listbox" aria-label="搜索结果">
               {query.trim().length < 2 ? (
                 <div className="command-hint"><Zap size={22} /><p>输入标题、编号、关键词或研究方向</p></div>
               ) : results.length ? (
-                results.map((item) => (
-                  <Link key={`${item.entityType}-${item.entityId}`} href={searchResultHref(item)} onClick={() => setSearchOpen(false)}>
+                results.map((item, idx) => (
+                  <Link
+                    key={`${item.entityType}-${item.entityId}`}
+                    href={searchResultHref(item)}
+                    role="option"
+                    aria-selected={idx === activeIndex}
+                    className={idx === activeIndex ? "is-active" : undefined}
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onClick={() => setSearchOpen(false)}
+                  >
                     <span className="result-type">{moduleLabels[item.entityType] ?? item.entityType}</span>
                     <div>
                       <strong>{item.title}</strong>
                       <p>
                         {item.segments?.length
-                          ? item.segments.map((seg, idx) => (seg.highlight ? <mark key={idx}>{seg.text}</mark> : <span key={idx}>{seg.text}</span>))
+                          ? item.segments.map((seg, segIdx) => (seg.highlight ? <mark key={segIdx}>{seg.text}</mark> : <span key={segIdx}>{seg.text}</span>))
                           : item.snippet}
                       </p>
                     </div>

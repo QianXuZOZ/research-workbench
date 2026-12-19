@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { logActivity } from "@/lib/activity";
 import { sqlite } from "@/lib/db";
 import { secureCompare } from "@/lib/auth";
 import { nowIso } from "@/lib/utils";
@@ -161,6 +162,7 @@ export function createAuthorizationCode(adminId: string, request: OAuthAuthoriza
 }
 
 function issueTokens(adminId: string, clientId: string, resource: string, scope: string) {
+  cleanupOAuthState();
   const accessToken = secret("rw_at_");
   const refreshToken = secret("rw_rt_");
   const now = new Date();
@@ -257,8 +259,66 @@ export function oauthTokenResponseError(error: string, description: string, stat
   return Response.json({ error, error_description: description }, { status, headers: { "Cache-Control": "no-store", Pragma: "no-cache" } });
 }
 
-export function cleanupOAuthState() {
+export type ActiveOAuthConnection = {
+  id: string;
+  clientId: string;
+  resource: string;
+  scopes: string[];
+  accessExpiresAt: string;
+  refreshExpiresAt: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export function listActiveOAuthConnections(adminId: string): ActiveOAuthConnection[] {
   const now = nowIso();
+  const rows = sqlite.prepare(
+    `SELECT id, client_id, resource, scope, access_expires_at, refresh_expires_at, created_at, updated_at
+     FROM oauth_tokens
+     WHERE admin_id = ? AND revoked_at IS NULL AND refresh_expires_at > ?
+     ORDER BY created_at DESC`,
+  ).all(adminId, now) as Record<string, unknown>[];
+  return rows.map((row) => ({
+    id: String(row.id),
+    clientId: String(row.client_id),
+    resource: String(row.resource),
+    scopes: String(row.scope).split(/\s+/).filter(Boolean),
+    accessExpiresAt: String(row.access_expires_at),
+    refreshExpiresAt: String(row.refresh_expires_at),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  }));
+}
+
+export function revokeOAuthConnections(adminId: string, tokenId?: string | null): { ok: true; revokedCount: number } {
+  const now = nowIso();
+  const trimmedId = tokenId?.trim() || null;
+  const revokedCount = sqlite.transaction(() => {
+    if (trimmedId) {
+      const info = sqlite.prepare(
+        "UPDATE oauth_tokens SET revoked_at = ?, updated_at = ? WHERE id = ? AND admin_id = ? AND revoked_at IS NULL",
+      ).run(now, now, trimmedId, adminId);
+      if (info.changes > 0) {
+        logActivity("oauth_revoked", "吊销一条外部 OAuth MCP 连接授权", "auth", trimmedId);
+      }
+      return info.changes;
+    }
+    sqlite.prepare("DELETE FROM oauth_authorization_codes WHERE admin_id = ?").run(adminId);
+    const info = sqlite.prepare(
+      "UPDATE oauth_tokens SET revoked_at = ?, updated_at = ? WHERE admin_id = ? AND revoked_at IS NULL",
+    ).run(now, now, adminId);
+    if (info.changes > 0) {
+      logActivity("oauth_revoked", `吊销全部 ${info.changes} 条外部 OAuth MCP 连接授权`, "auth", adminId);
+    }
+    return info.changes;
+  })();
+  return { ok: true, revokedCount };
+}
+
+export function cleanupOAuthState() {
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const revokedCutoff = new Date(nowMs - 7 * 24 * 60 * 60_000).toISOString();
   sqlite.prepare("DELETE FROM oauth_authorization_codes WHERE expires_at<=? OR used_at IS NOT NULL").run(now);
-  sqlite.prepare("DELETE FROM oauth_tokens WHERE refresh_expires_at<=?").run(now);
+  sqlite.prepare("DELETE FROM oauth_tokens WHERE refresh_expires_at<=? OR (revoked_at IS NOT NULL AND updated_at<=?)").run(now, revokedCutoff);
 }

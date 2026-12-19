@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BookOpenText, CalendarDays, Check, FlaskConical, Inbox, Lightbulb, ListTodo, X } from "lucide-react";
 import { apiFetch } from "@/lib/client-api";
+import { useFocusTrap } from "@/lib/use-focus-trap";
 
 const types = [
   ["inbox","收集箱",Inbox,"先记下来，稍后分类"],
@@ -16,6 +17,8 @@ export function QuickCaptureDialog({ open, onClose, onSaved }: { open:boolean; o
   const [type,setType]=useState<(typeof types)[number][0]>("inbox");
   const [form,setForm]=useState({title:"",notes:"",url:"",dueAt:"",priority:"medium"});
   const [busy,setBusy]=useState(false); const [error,setError]=useState("");
+  const dialogRef = useRef<HTMLElement>(null);
+  useFocusTrap(open, dialogRef);
   useEffect(()=>{ if(open) setTimeout(()=>document.getElementById("quick-capture-title")?.focus(),0); },[open]);
   useEffect(()=>{ if(!open) return; const handler=(e:KeyboardEvent)=>{ if(e.key==="Escape") onClose(); }; window.addEventListener("keydown",handler); return()=>window.removeEventListener("keydown",handler); },[open,onClose]);
   if(!open) return null;
@@ -30,7 +33,7 @@ export function QuickCaptureDialog({ open, onClose, onSaved }: { open:boolean; o
     finally { setBusy(false); }
   }
   return <div className="command-overlay quick-capture-overlay" role="dialog" aria-modal="true" aria-label="快速记录" onMouseDown={(e)=>e.target===e.currentTarget&&onClose()}>
-    <section className="quick-capture-dialog">
+    <section className="quick-capture-dialog" ref={dialogRef}>
       <header><div><strong>快速记录</strong><span>先捕捉，再整理</span></div><button className="icon-button" onClick={onClose}><X size={18}/></button></header>
       <div className="quick-type-grid">{types.map(([id,label,Icon,desc])=><button type="button" key={id} className={type===id?"active":""} onClick={()=>setType(id)}><Icon size={17}/><span><strong>{label}</strong><small>{desc}</small></span>{type===id&&<Check size={14}/>}</button>)}</div>
       <form onSubmit={submit}>

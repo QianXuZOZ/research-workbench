@@ -3,6 +3,7 @@ import { sqlite } from "@/lib/db";
 import { saveRevision } from "@/lib/revisions";
 import { deleteSearchIndex, updateSearchIndex } from "@/lib/search";
 import { entityExists, resolveEntityTitle } from "@/lib/services/links";
+import { removeAttachmentFiles } from "@/lib/services/records";
 import { taskSchema } from "@/lib/tasks";
 import { ServiceError, nowIso } from "@/lib/utils";
 
@@ -95,30 +96,75 @@ export function updateTask(id: string, patch: Record<string, unknown>, actor: "u
   return enrichTaskRow(sqlite.prepare("SELECT * FROM tasks WHERE id = ?").get(id) as Record<string, unknown>);
 }
 
+export function archiveTask(id: string, archived: boolean, actor: "user" | "mcp" = "user") {
+  const current = sqlite.prepare("SELECT * FROM tasks WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+  if (!current) throw new ServiceError("任务不存在", 404, "NOT_FOUND");
+  const now = nowIso();
+  const prefix = actor === "mcp" ? "MCP " : "";
+  sqlite.transaction(() => {
+    sqlite.prepare("UPDATE tasks SET archived_at = ?, updated_at = ? WHERE id = ?")
+      .run(archived ? now : null, now, id);
+    if (archived) {
+      deleteSearchIndex("tasks", id);
+    } else {
+      updateSearchIndex("tasks", id, String(current.title), current.notes ? String(current.notes) : "");
+    }
+    logActivity(archived ? "archive" : "restore", `${prefix}${archived ? "归档" : "恢复"}任务：${current.title}`, "tasks", id);
+  })();
+  return enrichTaskRow(sqlite.prepare("SELECT * FROM tasks WHERE id = ?").get(id) as Record<string, unknown>);
+}
+
+export function restoreTaskRevision(id: string, revisionId: string, actor: "user" | "mcp" = "user") {
+  const rev = sqlite.prepare("SELECT snapshot FROM record_revisions WHERE id = ? AND entity_type = 'tasks' AND entity_id = ?")
+    .get(revisionId, id) as { snapshot: string } | undefined;
+  if (!rev) throw new ServiceError("版本记录不存在", 404, "NOT_FOUND");
+  let snapshot: Record<string, unknown>;
+  try {
+    snapshot = JSON.parse(rev.snapshot) as Record<string, unknown>;
+  } catch {
+    throw new ServiceError("版本快照已损坏", 400, "INVALID_REVISION");
+  }
+  const { id: _id, createdAt: _c, updatedAt: _u, archivedAt: _a, completedAt: _done, ...rest } = snapshot;
+  return updateTask(id, rest, actor);
+}
+
 export function deleteTaskInTransaction(id: string, actor: "user" | "mcp" = "user") {
   const row = sqlite.prepare("SELECT title FROM tasks WHERE id = ?").get(id) as { title: string } | undefined;
   if (!row) throw new ServiceError("任务不存在", 404, "NOT_FOUND");
+  const files = sqlite.prepare("SELECT storage_name FROM attachments WHERE entity_type = 'tasks' AND entity_id = ?")
+    .all(id) as { storage_name: string }[];
   const prefix = actor === "mcp" ? "MCP " : "";
   sqlite.prepare("DELETE FROM tasks WHERE id = ?").run(id);
   deleteSearchIndex("tasks", id);
+  sqlite.prepare("DELETE FROM attachments WHERE entity_type = 'tasks' AND entity_id = ?").run(id);
+  sqlite.prepare("DELETE FROM record_tags WHERE entity_type = 'tasks' AND entity_id = ?").run(id);
   sqlite.prepare("DELETE FROM record_revisions WHERE entity_type = 'tasks' AND entity_id = ?").run(id);
   sqlite.prepare("DELETE FROM research_links WHERE (source_type = 'tasks' AND source_id = ?) OR (target_type = 'tasks' AND target_id = ?)").run(id, id);
   sqlite.prepare("DELETE FROM promotion_evidence_links WHERE entity_type = 'tasks' AND entity_id = ?").run(id);
   logActivity("delete", `${prefix}删除任务：${row.title}`, "tasks", id);
-  return { id, title: row.title };
+  return { id, title: row.title, deletedFiles: files.map((file) => file.storage_name) };
 }
 
 export function deleteTasksInTransaction(ids: string[], actor: "user" | "mcp" = "user") {
   const uniqueIds = [...new Set(ids)];
-  return uniqueIds.map((id) => deleteTaskInTransaction(id, actor));
+  const deleted: { id: string; title: string }[] = [];
+  const deletedFiles: string[] = [];
+  for (const id of uniqueIds) {
+    const res = deleteTaskInTransaction(id, actor);
+    deleted.push({ id: res.id, title: res.title });
+    deletedFiles.push(...res.deletedFiles);
+  }
+  return { deleted, deletedFiles };
 }
 
 export function deleteTask(id: string, actor: "user" | "mcp" = "user") {
   const res = sqlite.transaction(() => deleteTaskInTransaction(id, actor))();
+  removeAttachmentFiles(res.deletedFiles);
   return { ok: true, id: res.id, title: res.title };
 }
 
 export function deleteTasksBulk(ids: string[], actor: "user" | "mcp" = "user") {
-  const deleted = sqlite.transaction(() => deleteTasksInTransaction(ids, actor))();
-  return { ok: true, count: deleted.length, deleted };
+  const res = sqlite.transaction(() => deleteTasksInTransaction(ids, actor))();
+  removeAttachmentFiles(res.deletedFiles);
+  return { ok: true, count: res.deleted.length, deleted: res.deleted };
 }

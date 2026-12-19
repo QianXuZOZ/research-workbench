@@ -1,6 +1,7 @@
 import argon2 from "argon2";
 import { cookies } from "next/headers";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { logActivity } from "@/lib/activity";
 import { sqlite } from "@/lib/db";
 import { nowIso } from "@/lib/utils";
 
@@ -96,9 +97,13 @@ export async function changePassword(adminId: string, currentPassword: string, n
   const admin = sqlite.prepare("SELECT password_hash FROM admins WHERE id = ?").get(adminId) as { password_hash: string } | undefined;
   if (!admin || !(await argon2.verify(admin.password_hash, currentPassword))) return false;
   const hash = await argon2.hash(nextPassword, { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 });
+  const now = nowIso();
   sqlite.transaction(() => {
-    sqlite.prepare("UPDATE admins SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?").run(hash, nowIso(), adminId);
+    sqlite.prepare("UPDATE admins SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?").run(hash, now, adminId);
     sqlite.prepare("DELETE FROM sessions WHERE admin_id = ?").run(adminId);
+    sqlite.prepare("DELETE FROM oauth_authorization_codes WHERE admin_id = ?").run(adminId);
+    sqlite.prepare("UPDATE oauth_tokens SET revoked_at = ?, updated_at = ? WHERE admin_id = ? AND revoked_at IS NULL").run(now, now, adminId);
+    logActivity("password_changed", "修改管理员密码并吊销旧会话与 OAuth 令牌", "auth", adminId);
   })();
   return true;
 }

@@ -1,15 +1,36 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { secureCompare } from "@/lib/auth";
 import { WORKBENCH_SCOPES, oauthChallenge, validateOAuthAccessToken, type WorkbenchScope } from "@/lib/oauth";
 
+const readTools = new Set([
+  "get_profile",
+  "search_workspace",
+  "search_records",
+  "list_records",
+  "get_record",
+  "get_dashboard",
+  "get_focus",
+  "list_inbox",
+  "get_weekly_review",
+  "get_research_context",
+  "list_tasks",
+  "list_topics",
+  "get_topic_tree",
+  "get_step_context",
+  "lookup_literature",
+  "list_promotions",
+]);
+
 const writeTools = new Set([
   "create_record","update_record","archive_record",
-  "create_task","update_task",
+  "create_task","update_task","archive_task",
   "capture_item","process_inbox_item",
   "save_weekly_review",
   "link_records",
+  "link_promotion_evidence",
   "bulk_create_records","bulk_update_records",
   "bulk_create_tasks","bulk_update_tasks",
-  "create_topic","update_topic",
+  "create_topic","update_topic","archive_topic",
   "add_child_steps","update_step","record_step_result",
   "upload_attachment",
 ]);
@@ -17,6 +38,7 @@ const writeTools = new Set([
 const deleteTools = new Set([
   "delete_record","delete_task","delete_link",
   "delete_inbox_item","delete_attachment","delete_weekly_review",
+  "delete_promotion_evidence",
   "bulk_delete_records","bulk_delete_tasks",
   "delete_topic","delete_step",
 ]);
@@ -26,6 +48,12 @@ const deleteBulkOperations = new Set(["delete_records", "delete_tasks"]);
 export type McpAuthContext =
   | { kind: "static"; adminId: null; scopes: WorkbenchScope[] }
   | { kind: "oauth"; adminId: string; clientId: string; scopes: string[] };
+
+export const mcpAuthStorage = new AsyncLocalStorage<McpAuthContext>();
+
+export function getCurrentMcpAuth(): McpAuthContext | null {
+  return mcpAuthStorage.getStore() ?? null;
+}
 
 function unauthorized(scope: WorkbenchScope | WorkbenchScope[], error = "invalid_token", description = "A valid MCP access token is required.") {
   let challenge = "Bearer";
@@ -89,7 +117,9 @@ function toolCallRequiredScope(name: string, args: Record<string, unknown> | nul
     return operation && deleteBulkOperations.has(operation) ? "workbench.delete" : "workbench.write";
   }
   if (writeTools.has(name)) return "workbench.write";
-  return "workbench.read";
+  if (readTools.has(name)) return "workbench.read";
+  // Fail closed for any unknown or unlisted tool name.
+  return "workbench.delete";
 }
 
 function bodyRequiredScopes(body: unknown): WorkbenchScope[] {

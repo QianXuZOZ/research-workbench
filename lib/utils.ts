@@ -1,4 +1,5 @@
 import path from "node:path";
+import { z } from "zod";
 
 export class ServiceError extends Error {
   constructor(
@@ -76,3 +77,48 @@ export function calendarDateInTimeZone(date = new Date(), timeZone = process.env
   const value = Object.fromEntries(parts.filter((part) => part.type !== "literal").map((part) => [part.type, part.value]));
   return `${value.year}-${value.month}-${value.day}`;
 }
+
+function isValidCalendarYmd(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 1900 || year > 2200 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return check.getUTCFullYear() === year && check.getUTCMonth() === month - 1 && check.getUTCDate() === day;
+}
+
+export function normalizeCalendarDate(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== "string") return "__INVALID_DATE__";
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const ymd = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(trimmed);
+  if (ymd) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    if (!isValidCalendarYmd(year, month, day)) return "__INVALID_DATE__";
+    return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  }
+
+  const isoPrefix = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}/.exec(trimmed);
+  if (isoPrefix) {
+    const year = Number(isoPrefix[1]);
+    const month = Number(isoPrefix[2]);
+    const day = Number(isoPrefix[3]);
+    if (!isValidCalendarYmd(year, month, day)) return "__INVALID_DATE__";
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) return "__INVALID_DATE__";
+    if (/Z$/i.test(trimmed)) return parsed.toISOString().slice(0, 10);
+    return calendarDateInTimeZone(parsed);
+  }
+
+  return "__INVALID_DATE__";
+}
+
+export const optionalDateSchema = z.preprocess(
+  (val) => {
+    if (val === null || val === undefined || val === "") return null;
+    return normalizeCalendarDate(val);
+  },
+  z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "请输入有效的日期（YYYY-MM-DD）").nullable().optional(),
+);

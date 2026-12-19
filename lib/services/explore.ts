@@ -496,7 +496,11 @@ function cleanupEntityAttachmentsAndRelations(entityType: string, entityIds: str
     `SELECT id FROM tasks WHERE entity_type = ? AND entity_id IN (${idsPlaceholder})`,
   ).all(entityType, ...entityIds) as { id: string }[];
   for (const task of childTasks) {
+    const taskFiles = sqlite.prepare("SELECT storage_name FROM attachments WHERE entity_type = 'tasks' AND entity_id = ?").all(task.id) as { storage_name: string }[];
+    for (const file of taskFiles) deletedFiles.push(file.storage_name);
     deleteSearchIndex("tasks", task.id);
+    sqlite.prepare("DELETE FROM attachments WHERE entity_type = 'tasks' AND entity_id = ?").run(task.id);
+    sqlite.prepare("DELETE FROM record_tags WHERE entity_type = 'tasks' AND entity_id = ?").run(task.id);
     sqlite.prepare("DELETE FROM record_revisions WHERE entity_type = 'tasks' AND entity_id = ?").run(task.id);
     sqlite.prepare("DELETE FROM research_links WHERE (source_type = 'tasks' AND source_id = ?) OR (target_type = 'tasks' AND target_id = ?)").run(task.id, task.id);
     sqlite.prepare("DELETE FROM promotion_evidence_links WHERE entity_type = 'tasks' AND entity_id = ?").run(task.id);
@@ -903,6 +907,52 @@ export function deleteStep(
 
   removeAttachmentFiles(deletedFiles);
   return { ok: true, id: stepId, topicId: row.topic_id, deletedIds, promotedCount };
+}
+
+export function restoreTopicRevision(id: string, revisionId: string, actor: "user" | "mcp" = "user"): ResearchTopic {
+  const rev = sqlite.prepare("SELECT snapshot FROM record_revisions WHERE id = ? AND entity_type = 'topics' AND entity_id = ?")
+    .get(revisionId, id) as { snapshot: string } | undefined;
+  if (!rev) throw new ServiceError("版本记录不存在", 404, "NOT_FOUND");
+  let snapshot: Record<string, unknown>;
+  try {
+    snapshot = JSON.parse(rev.snapshot) as Record<string, unknown>;
+  } catch {
+    throw new ServiceError("版本快照已损坏", 400, "INVALID_REVISION");
+  }
+  const {
+    id: _id,
+    createdAt: _c,
+    updatedAt: _u,
+    archivedAt: _a,
+    linkedPaperTitle: _pt,
+    linkedProjectTitle: _prt,
+    ...rest
+  } = snapshot;
+  return updateTopic(id, rest, actor);
+}
+
+export function restoreStepRevision(stepId: string, revisionId: string, actor: "user" | "mcp" = "user"): ResearchStep {
+  const rev = sqlite.prepare("SELECT snapshot FROM record_revisions WHERE id = ? AND entity_type = 'steps' AND entity_id = ?")
+    .get(revisionId, stepId) as { snapshot: string } | undefined;
+  if (!rev) throw new ServiceError("版本记录不存在", 404, "NOT_FOUND");
+  let snapshot: Record<string, unknown>;
+  try {
+    snapshot = JSON.parse(rev.snapshot) as Record<string, unknown>;
+  } catch {
+    throw new ServiceError("版本快照已损坏", 400, "INVALID_REVISION");
+  }
+  const {
+    id: _id,
+    topicId: _t,
+    createdBy: _cb,
+    createdAt: _c,
+    updatedAt: _u,
+    attachmentCount: _ac,
+    hasPlan: _hp,
+    hasResult: _hr,
+    ...rest
+  } = snapshot;
+  return updateStep(stepId, rest, actor);
 }
 
 export function exportTopicOutline(topicId: string): { title: string; markdown: string } {

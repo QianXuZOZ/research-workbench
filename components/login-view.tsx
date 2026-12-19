@@ -12,7 +12,12 @@ export function LoginView({ workbenchName, nextPath }: { workbenchName: string; 
     const response = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) });
     const payload = await response.json().catch(() => null);
     if (!response.ok) { setError(payload?.error?.message ?? "登录失败，请重试"); setBusy(false); return; }
-    router.replace(nextPath || "/dashboard"); router.refresh();
+    if (payload?.user?.mustChangePassword) {
+      router.replace("/settings#security");
+    } else {
+      router.replace(nextPath || "/dashboard");
+    }
+    router.refresh();
   }
   return (
     <main className="login-page">

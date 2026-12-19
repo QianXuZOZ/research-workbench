@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { requireApiSession } from "@/lib/security";
-import { archiveTopic, deleteTopic, getTopicTree, updateTopic } from "@/lib/services/explore";
+import { archiveTopic, deleteTopic, getTopicTree, restoreTopicRevision, updateTopic } from "@/lib/services/explore";
 import { ServiceError, jsonError } from "@/lib/utils";
 
 function handleError(error: unknown) {
@@ -28,6 +28,9 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
   try {
     if (Object.keys(body).length === 1 && "archived" in body) {
       return Response.json({ item: archiveTopic(id, Boolean(body.archived), "user") });
+    }
+    if (Object.keys(body).length === 1 && typeof body.restoreRevisionId === "string" && body.restoreRevisionId) {
+      return Response.json({ item: restoreTopicRevision(id, body.restoreRevisionId, "user") });
     }
     return Response.json({ item: updateTopic(id, body, "user") });
   } catch (error) {

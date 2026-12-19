@@ -170,25 +170,27 @@ MCP 3.1 exposes Research OS workflow tools while keeping the earlier record/task
 - `search_records` — backward-compatible alias of `search_workspace`.
 - `list_records` (supports `archived` filter) / `get_record` / `get_dashboard`
 - `get_focus` — today's overdue/active work, next-seven-day tasks, Inbox and stale projects.
-- `list_tasks` / `list_inbox`
+- `list_tasks` (supports `archived` filter) / `list_inbox`
 - `get_weekly_review` — current weekly review summary and saved notes.
 - `get_research_context` — one project's full Question → Hypothesis → Experiment → Run → Finding → Artifact context plus tasks and linked outputs.
 - `list_topics` / `get_topic_tree` / `get_step_context` — read paper exploration topics, tree topologies (compact overview by default), and full step ancestry/sibling/rejected-lesson context.
+- `lookup_literature` — look up paper metadata by DOI (Crossref) or arXiv ID with library duplicate checks.
+- `list_promotions` — inspect promotion cycles, metric progress, required gaps, and auto/manual evidence links.
 
 **Write / workflow**
 - `capture_item` — quick capture to Inbox, task, Research Question, Finding or Literature.
 - `process_inbox_item` — organize an Inbox item into the formal workflow.
 - `save_weekly_review` — create/update the current or specified weekly review.
 - `create_record` / `update_record` / `archive_record`
-- `create_task` / `update_task`
-- `link_records`
-- `create_topic` / `update_topic` / `add_child_steps` / `update_step` / `record_step_result` — create paper exploration topics, spawn parallel child steps, and write back test results with feasibility ratings.
+- `create_task` / `update_task` / `archive_task`
+- `link_records` / `link_promotion_evidence`
+- `create_topic` / `update_topic` / `archive_topic` / `add_child_steps` / `update_step` / `record_step_result` — create paper exploration topics, spawn parallel child steps, and write back test results with feasibility ratings.
 - `upload_attachment` — upload a base64 / data-URI image, PDF, CSV, or archive to a step, topic, record, or task (size capped by `MCP_MAX_UPLOAD_MB`, default `15` MB).
 
 **Delete** (requires `workbench.delete`, independent of `workbench.write`; marked with `destructiveHint: true` for client confirmation and recorded as `MCP 删除...` in activity logs; static `MCP_ACCESS_TOKEN` grants `workbench.read`, `workbench.write`, and `workbench.delete`)
 - `delete_record` — permanently delete one research record and cascade-clean its child tasks, attachments, links, tags, revisions, and search index.
 - `delete_topic` / `delete_step` — permanently delete a paper exploration topic or a step (optionally cascading its subtree).
-- `delete_task` / `delete_link` / `delete_inbox_item` / `delete_attachment` / `delete_weekly_review`
+- `delete_task` / `delete_link` / `delete_inbox_item` / `delete_attachment` / `delete_weekly_review` / `delete_promotion_evidence`
 - `bulk_delete_records` / `bulk_delete_tasks` — atomically delete up to 100 records or tasks.
 
 **Bulk**

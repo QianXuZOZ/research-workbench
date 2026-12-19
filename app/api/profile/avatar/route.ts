@@ -15,7 +15,7 @@ const allowed = new Set(["image/png", "image/jpeg", "image/webp"]);
 const extByType: Record<string, string> = { "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp" };
 
 export async function GET() {
-  const auth = await requireApiSession();
+  const auth = await requireApiSession(undefined, { allowMustChangePassword: true });
   if ("response" in auth) return auth.response;
   const row = sqlite.prepare("SELECT storage_name AS storageName, mime_type AS mimeType FROM attachments WHERE entity_type=? AND entity_id=? ORDER BY created_at DESC LIMIT 1")
     .get(ENTITY_TYPE, ENTITY_ID) as { storageName: string; mimeType: string } | undefined;

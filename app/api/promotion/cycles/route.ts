@@ -3,10 +3,10 @@ import { z } from "zod";
 import { sqlite } from "@/lib/db";
 import { getPromotionOverview } from "@/lib/promotion";
 import { requireApiSession } from "@/lib/security";
-import { jsonError, nowIso } from "@/lib/utils";
+import { jsonError, nowIso, optionalDateSchema } from "@/lib/utils";
 import { logActivity } from "@/lib/activity";
 
-const schema = z.object({ title: z.string().trim().min(1).max(200), targetRole: z.string().trim().max(200).nullable().optional(), status: z.enum(["planning", "active", "submitted", "completed"]).default("active"), startsAt: z.string().nullable().optional(), dueAt: z.string().nullable().optional(), notes: z.string().max(5000).nullable().optional() });
+const schema = z.object({ title: z.string().trim().min(1).max(200), targetRole: z.string().trim().max(200).nullable().optional(), status: z.enum(["planning", "active", "submitted", "completed"]).default("active"), startsAt: optionalDateSchema, dueAt: optionalDateSchema, notes: z.string().max(5000).nullable().optional() });
 
 export async function GET() {
   const auth = await requireApiSession();

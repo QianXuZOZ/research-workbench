@@ -25,9 +25,10 @@ export function listTaskItems(options: {
   from?: string | null;
   to?: string | null;
   dueBefore?: string | null;
+  archived?: boolean;
   limit?: number;
 } = {}) {
-  const where = ["archived_at IS NULL"];
+  const where = [options.archived ? "archived_at IS NOT NULL" : "archived_at IS NULL"];
   const values: unknown[] = [];
   if (options.status) { where.push("status = ?"); values.push(options.status); }
   if (options.filter === "overdue") {
@@ -44,7 +45,14 @@ export function listTaskItems(options: {
   values.push(limit);
 
   const rows = sqlite.prepare(
-    `SELECT * FROM tasks WHERE ${where.join(" AND ")} ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, due_at IS NULL, due_at LIMIT ?`,
+    `SELECT * FROM tasks WHERE ${where.join(" AND ")}
+     ORDER BY
+       CASE WHEN status = 'done' THEN 1 ELSE 0 END ASC,
+       CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END ASC,
+       due_at IS NULL ASC,
+       due_at ASC,
+       updated_at DESC
+     LIMIT ?`,
   ).all(...values) as Record<string, unknown>[];
 
   return rows.map(enrichTaskRow) as TaskItem[];

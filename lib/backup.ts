@@ -4,11 +4,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { createHash } from "node:crypto";
+import { SECRET_SETTING_KEYS } from "@/lib/app-settings";
 import { sqlite } from "@/lib/db";
 import { rebuildSearchIndex } from "@/lib/search";
+import { getMaxUploadBytes } from "@/lib/services/attachments";
 import { ServiceError, resolveSafePath } from "@/lib/utils";
 
 export const BACKUP_SCHEMA_VERSION = 4;
+const MAX_ZIP_ENTRIES = 5000;
+const MAX_DATA_JSON_BYTES = 100 * 1024 * 1024;
+const MAX_MANIFEST_BYTES = 10 * 1024 * 1024;
 export const backupTables = [
   "projects", "papers", "literature_items", "research_questions", "hypotheses",
   "experiments", "experiment_runs", "findings", "artifacts", "research_topics",
@@ -31,8 +36,17 @@ async function sha256File(filePath: string) {
 }
 
 function readSnapshotTables() {
+  const excludedSecrets = [...SECRET_SETTING_KEYS];
+  const secretPlaceholders = excludedSecrets.map(() => "?").join(",");
   return sqlite.transaction(() =>
-    Object.fromEntries(backupTables.map((table) => [table, sqlite.prepare(`SELECT * FROM ${table}`).all()])),
+    Object.fromEntries(
+      backupTables.map((table) => {
+        if (table === "settings" && excludedSecrets.length > 0) {
+          return [table, sqlite.prepare(`SELECT * FROM settings WHERE key NOT IN (${secretPlaceholders})`).all(...excludedSecrets)];
+        }
+        return [table, sqlite.prepare(`SELECT * FROM ${table}`).all()];
+      }),
+    ),
   )();
 }
 
@@ -109,17 +123,40 @@ export function restoreBackupFromZip(zipBuffer: Buffer) {
     throw new ServiceError("无法读取备份文件", 400, "INVALID_BACKUP");
   }
 
+  const allEntries = zip.getEntries();
+  if (allEntries.length > MAX_ZIP_ENTRIES) {
+    throw new ServiceError("备份文件条目数量异常", 400, "INVALID_BACKUP");
+  }
+
+  const maxBackupMb = Math.max(50, Number(process.env.MAX_BACKUP_MB ?? 500));
+  const maxTotalBytes = (Number.isFinite(maxBackupMb) ? maxBackupMb : 500) * 2 * 1024 * 1024;
+  const maxSingleAttachmentBytes = Math.max(getMaxUploadBytes(), 100 * 1024 * 1024);
+
+  const declaredTotal = allEntries.reduce((sum, entry) => sum + Math.max(0, Number(entry.header.size ?? 0)), 0);
+  if (declaredTotal > maxTotalBytes) {
+    throw new ServiceError("备份解压体积超出安全上限", 413, "FILE_TOO_LARGE");
+  }
+
   const dataEntry = zip.getEntry("data.json");
   const manifestEntry = zip.getEntry("manifest.json");
   if (!dataEntry || !manifestEntry) {
     throw new ServiceError("备份缺少数据或校验清单", 400, "INVALID_BACKUP");
   }
+  if (dataEntry.header.size > MAX_DATA_JSON_BYTES || manifestEntry.header.size > MAX_MANIFEST_BYTES) {
+    throw new ServiceError("备份解压体积超出安全上限", 413, "FILE_TOO_LARGE");
+  }
+
+  const dataRaw = dataEntry.getData();
+  const manifestRaw = manifestEntry.getData();
+  if (dataRaw.length > MAX_DATA_JSON_BYTES || manifestRaw.length > MAX_MANIFEST_BYTES) {
+    throw new ServiceError("备份解压体积超出安全上限", 413, "FILE_TOO_LARGE");
+  }
 
   let payload: { schemaVersion: number; tables: Record<string, Record<string, unknown>[]> };
   let manifest: { schemaVersion: number; files: { path: string; sha256: string }[] };
   try {
-    payload = JSON.parse(dataEntry.getData().toString("utf8"));
-    manifest = JSON.parse(manifestEntry.getData().toString("utf8"));
+    payload = JSON.parse(dataRaw.toString("utf8"));
+    manifest = JSON.parse(manifestRaw.toString("utf8"));
   } catch {
     throw new ServiceError("备份数据格式无效", 400, "INVALID_BACKUP");
   }
@@ -131,6 +168,8 @@ export function restoreBackupFromZip(zipBuffer: Buffer) {
     throw new ServiceError("校验清单缺少 data.json 条目", 400, "INVALID_BACKUP");
   }
 
+  let totalExtractedBytes = 0;
+  const extractedEntries = new Map<string, Buffer>();
   for (const item of manifest.files) {
     if (item.path !== "data.json" && !/^attachments\/[^/\\]+$/.test(item.path)) {
       throw new ServiceError("备份包含不安全路径", 400, "INVALID_BACKUP");
@@ -140,8 +179,23 @@ export function restoreBackupFromZip(zipBuffer: Buffer) {
     }
     const entry = zip.getEntry(item.path);
     if (!entry) throw new ServiceError(`备份缺少 ${item.path}`, 400, "INVALID_BACKUP");
-    const actual = createHash("sha256").update(entry.getData()).digest("hex");
+    const limit = item.path === "data.json" ? MAX_DATA_JSON_BYTES : maxSingleAttachmentBytes;
+    if (entry.header.size > limit) {
+      throw new ServiceError("备份解压体积超出安全上限", 413, "FILE_TOO_LARGE");
+    }
+    const entryBuffer = item.path === "data.json" ? dataRaw : entry.getData();
+    if (entryBuffer.length > limit) {
+      throw new ServiceError("备份解压体积超出安全上限", 413, "FILE_TOO_LARGE");
+    }
+    totalExtractedBytes += entryBuffer.length;
+    if (totalExtractedBytes > maxTotalBytes) {
+      throw new ServiceError("备份解压体积超出安全上限", 413, "FILE_TOO_LARGE");
+    }
+    const actual = createHash("sha256").update(entryBuffer).digest("hex");
     if (actual !== item.sha256) throw new ServiceError(`文件校验失败：${item.path}`, 400, "BACKUP_CHECKSUM_FAILED");
+    if (item.path.startsWith("attachments/")) {
+      extractedEntries.set(item.path, entryBuffer);
+    }
   }
 
   const uploadDir = path.resolve(process.env.UPLOAD_DIR ?? path.join(process.cwd(), "data", "uploads"));
@@ -157,7 +211,7 @@ export function restoreBackupFromZip(zipBuffer: Buffer) {
         const finalPath = resolveSafePath(uploadDir, name);
         if (!finalPath) throw new ServiceError(`附件文件名无效：${name}`, 400, "INVALID_BACKUP");
         if (fs.existsSync(finalPath)) throw new ServiceError(`目标附件已存在：${name}`, 409, "RESTORE_CONFLICT");
-        fs.writeFileSync(path.join(stagingDir, name), zip.getEntry(item.path)!.getData(), { flag: "wx" });
+        fs.writeFileSync(path.join(stagingDir, name), extractedEntries.get(item.path)!, { flag: "wx" });
       }
     }
 
@@ -167,20 +221,31 @@ export function restoreBackupFromZip(zipBuffer: Buffer) {
         const allowed = (sqlite.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((column) => column.name);
         const verb = table === "settings" ? "INSERT OR REPLACE" : "INSERT";
         for (const row of rows) {
+          if (table === "settings" && SECRET_SETTING_KEYS.has(String(row.key ?? ""))) continue;
           const entries = Object.entries(row).filter(([key]) => allowed.includes(key));
           if (!entries.length) continue;
-          sqlite.prepare(`${verb} INTO ${table} (${entries.map(([key]) => key).join(",")}) VALUES (${entries.map(() => "?").join(",")})`)
+          sqlite.prepare(`${verb} INTO ${table} (${entries.map(([key]) => `"${key}"`).join(",")}) VALUES (${entries.map(() => "?").join(",")})`)
             .run(...entries.map(([, value]) => value));
         }
       }
       rebuildSearchIndex();
+
+      const movedPaths: string[] = [];
+      try {
+        for (const item of attachmentFiles) {
+          const name = path.basename(item.path);
+          const finalPath = resolveSafePath(uploadDir, name)!;
+          fs.renameSync(path.join(stagingDir, name), finalPath);
+          movedPaths.push(finalPath);
+        }
+      } catch (moveError) {
+        for (const moved of movedPaths) {
+          fs.rmSync(moved, { force: true });
+        }
+        throw moveError;
+      }
     })();
 
-    for (const item of attachmentFiles) {
-      const name = path.basename(item.path);
-      const finalPath = resolveSafePath(uploadDir, name)!;
-      fs.renameSync(path.join(stagingDir, name), finalPath);
-    }
     return { ok: true, restoredTables: backupTables.length };
   } catch (error) {
     if (error instanceof ServiceError) throw error;

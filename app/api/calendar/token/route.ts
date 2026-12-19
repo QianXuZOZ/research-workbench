@@ -3,7 +3,7 @@ import { getCalendarToken, revokeCalendarToken, rotateCalendarToken } from "@/li
 import { requireApiSession } from "@/lib/security";
 
 export async function GET() {
-  const auth = await requireApiSession();
+  const auth = await requireApiSession(undefined, { allowMustChangePassword: true });
   if ("response" in auth) return auth.response;
   return Response.json({ token: getCalendarToken() });
 }

@@ -35,6 +35,97 @@ function unwrap(value: string) {
   return trimmed;
 }
 
+function readBalancedBraces(input: string, openIndex: number): number {
+  let depth = 1;
+  let i = openIndex + 1;
+  while (i < input.length && depth > 0) {
+    if (input[i] === "\\" && i + 1 < input.length) {
+      i += 2;
+      continue;
+    }
+    if (input[i] === "{") depth += 1;
+    else if (input[i] === "}") depth -= 1;
+    if (depth === 0) return i;
+    i += 1;
+  }
+  return -1;
+}
+
+/**
+ * Strip BibTeX capitalization-protection braces (e.g. `{IBR}`) while preserving
+ * LaTeX math spans (`$V_{dc}$`, `$\frac{dP}{dt}$`) and bare LaTeX script/command braces.
+ */
+export function cleanBibtexField(input: string): string {
+  let out = "";
+  let i = 0;
+  while (i < input.length) {
+    const ch = input[i];
+
+    // Preserve inline LaTeX math `$ ... $` verbatim
+    if (ch === "$" && (i === 0 || input[i - 1] !== "\\")) {
+      let end = i + 1;
+      while (end < input.length) {
+        if (input[end] === "\\" && end + 1 < input.length) {
+          end += 2;
+          continue;
+        }
+        if (input[end] === "$") break;
+        end += 1;
+      }
+      if (end < input.length && input[end] === "$") {
+        out += input.slice(i, end + 1);
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // Preserve bare LaTeX subscripts/superscripts like `V_{dc}` or `10^{3}`
+    if ((ch === "_" || ch === "^") && input[i + 1] === "{") {
+      const close = readBalancedBraces(input, i + 1);
+      if (close > i + 1) {
+        out += input.slice(i, close + 1);
+        i = close + 1;
+        continue;
+      }
+    }
+
+    // Unescape common BibTeX punctuation escapes `\&`, `\%`
+    if (ch === "\\" && (input[i + 1] === "&" || input[i + 1] === "%")) {
+      out += input[i + 1];
+      i += 2;
+      continue;
+    }
+
+    // Preserve LaTeX command with braced argument(s), e.g. `\mathrm{GFM}`, `\frac{a}{b}`
+    if (ch === "\\") {
+      const cmdMatch = /^\\([a-zA-Z]+)/.exec(input.slice(i));
+      if (cmdMatch) {
+        let cursor = i + cmdMatch[0].length;
+        let consumed = false;
+        while (cursor < input.length && input[cursor] === "{") {
+          const close = readBalancedBraces(input, cursor);
+          if (close < 0) break;
+          cursor = close + 1;
+          consumed = true;
+        }
+        if (consumed) {
+          out += input.slice(i, cursor);
+          i = cursor;
+          continue;
+        }
+      }
+    }
+
+    if (ch === "{" || ch === "}") {
+      i += 1;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out.trim();
+}
+
 function splitFields(input: string) {
   const fields: string[] = [];
   let start = 0;
@@ -98,7 +189,11 @@ export function parseBibtex(source: string): BibEntry[] {
       for (const field of splitFields(body.slice(comma + 1))) {
         const equals = field.indexOf("=");
         if (equals > 0) {
-          values[field.slice(0, equals).trim().toLowerCase()] = unwrap(field.slice(equals + 1)).replace(/[{}]/g, "");
+          const keyName = field.slice(0, equals).trim().toLowerCase();
+          const unwrapped = unwrap(field.slice(equals + 1));
+          values[keyName] = keyName === "doi" || keyName === "url"
+            ? unwrapped.replace(/[{}]/g, "").trim()
+            : cleanBibtexField(unwrapped);
         }
       }
       const title = values.title?.trim();

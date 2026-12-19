@@ -5,7 +5,7 @@ import { buildLiteratureDuplicateIndex, matchLiteratureDuplicate } from "@/lib/b
 import { sqlite } from "@/lib/db";
 import { fromDatabase } from "@/lib/records";
 import { saveRevision } from "@/lib/revisions";
-import { updateSearchIndex } from "@/lib/search";
+import { buildRecordSearchBody, updateSearchIndex } from "@/lib/search";
 import { requireApiSession } from "@/lib/security";
 import { jsonError, normalizeDoi, normalizeTitle, nowIso } from "@/lib/utils";
 
@@ -49,12 +49,15 @@ export async function POST(request: NextRequest) {
       if (duplicateId) {
         const existing = sqlite.prepare("SELECT * FROM literature_items WHERE id = ?").get(duplicateId) as Record<string, unknown>;
         saveRevision("literature", duplicateId, fromDatabase("literature", existing), "user");
+        const existingDoi = existing.doi ? String(existing.doi) : null;
+        const doiOwner = doi ? index.byDoi.get(doi) : undefined;
+        const safeDoi = doi && (!doiOwner || doiOwner.id === duplicateId) ? doi : existingDoi;
         const merged = {
           authors: item.authors || (existing.authors ? String(existing.authors) : null),
           venue: item.venue || (existing.venue ? String(existing.venue) : null),
           venueType: item.venueType || (existing.venue_type ? String(existing.venue_type) : "journal"),
           year: item.year ?? (existing.year != null ? Number(existing.year) : null),
-          doi: doi || (existing.doi ? String(existing.doi) : null),
+          doi: safeDoi,
           url: item.url || (existing.url ? String(existing.url) : null),
           abstract: item.abstract || (existing.abstract ? String(existing.abstract) : null),
           keywords: item.keywords || (existing.keywords ? String(existing.keywords) : null),
@@ -63,11 +66,12 @@ export async function POST(request: NextRequest) {
         sqlite.prepare(
           "UPDATE literature_items SET authors=?, venue=?, venue_type=?, year=?, doi=?, url=?, abstract=?, keywords=?, bibtex=?, archived_at=NULL, updated_at=? WHERE id=?",
         ).run(merged.authors, merged.venue, merged.venueType, merged.year, merged.doi, merged.url, merged.abstract, merged.keywords, merged.bibtex, now, duplicateId);
+        const updatedRow = sqlite.prepare("SELECT * FROM literature_items WHERE id = ?").get(duplicateId) as Record<string, unknown>;
         updateSearchIndex(
           "literature",
           duplicateId,
           String(existing.title),
-          `${merged.authors ?? ""} ${merged.venue ?? ""} ${merged.abstract ?? ""} ${merged.keywords ?? ""} ${existing.notes ? String(existing.notes) : ""}`,
+          buildRecordSearchBody(fromDatabase("literature", updatedRow)),
         );
         if (merged.doi) index.byDoi.set(merged.doi, { id: duplicateId, archivedAt: null });
         updated += 1;
@@ -76,7 +80,8 @@ export async function POST(request: NextRequest) {
         sqlite.prepare(
           "INSERT INTO literature_items (id,title,authors,venue,venue_type,status,year,doi,url,abstract,keywords,bibtex,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         ).run(id, item.title, item.authors || null, item.venue || null, item.venueType, "unread", item.year, doi, item.url || null, item.abstract || null, item.keywords || null, item.raw || null, now, now);
-        updateSearchIndex("literature", id, item.title, `${item.authors} ${item.venue} ${item.abstract} ${item.keywords}`);
+        const insertedRow = sqlite.prepare("SELECT * FROM literature_items WHERE id = ?").get(id) as Record<string, unknown>;
+        updateSearchIndex("literature", id, item.title, buildRecordSearchBody(fromDatabase("literature", insertedRow)));
         const info = { id, archivedAt: null };
         if (doi) index.byDoi.set(doi, info);
         index.byTitleYear.set(`${normalizeTitle(item.title)}:${item.year ?? ""}`, info);

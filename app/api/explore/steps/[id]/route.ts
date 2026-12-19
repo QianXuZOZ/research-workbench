@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { requireApiSession } from "@/lib/security";
-import { deleteStep, getStepContext, recordStepResult, updateStep } from "@/lib/services/explore";
+import { deleteStep, getStepContext, recordStepResult, restoreStepRevision, updateStep } from "@/lib/services/explore";
 import { ServiceError, jsonError } from "@/lib/utils";
 
 function handleError(error: unknown) {
@@ -28,6 +28,9 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
   try {
     if (body.mode === "result") {
       return Response.json(recordStepResult(id, body, "user"));
+    }
+    if (Object.keys(body).length === 1 && typeof body.restoreRevisionId === "string" && body.restoreRevisionId) {
+      return Response.json({ item: restoreStepRevision(id, body.restoreRevisionId, "user") });
     }
     return Response.json({ item: updateStep(id, body, "user") });
   } catch (error) {

@@ -1,10 +1,11 @@
 import { z } from "zod";
+import { optionalDateSchema } from "@/lib/utils";
 
 export const recordTypes = ["projects", "papers", "literature", "questions", "hypotheses", "experiments", "runs", "findings", "artifacts", "patents", "growth"] as const;
 export type RecordType = (typeof recordTypes)[number];
 
 const optionalText = z.string().trim().max(5000).nullable().optional();
-const optionalDate = z.string().trim().max(40).nullable().optional();
+const optionalDate = optionalDateSchema;
 const optionalNumber = z.preprocess((value) => (value === "" ? null : value), z.coerce.number().finite().nullable().optional());
 const optionalYear = z.preprocess((value) => (value === "" ? null : value), z.coerce.number().int().min(1900).max(2200).nullable().optional());
 

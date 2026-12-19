@@ -9,10 +9,13 @@ import {
   Edit3,
   FileText,
   GitBranch,
+  History,
   Image as ImageIcon,
   Link2,
+  ListTodo,
   Paperclip,
   Plus,
+  RotateCcw,
   Trash2,
   Upload,
   X,
@@ -79,9 +82,12 @@ export function ExploreStepDrawer({
 
   // Quick result form
   const [quickResult, setQuickResult] = useState("");
+  const [quickAppendMode, setQuickAppendMode] = useState(false);
   const [quickFeasibility, setQuickFeasibility] = useState<StepFeasibility>("high");
   const [quickReason, setQuickReason] = useState("");
   const [quickEvidence, setQuickEvidence] = useState("");
+  const [notice, setNotice] = useState("");
+  const [selectedRevisionId, setSelectedRevisionId] = useState<string | null>(null);
 
   // Cross-link add form
   const [linkTargetId, setLinkTargetId] = useState("");
@@ -127,6 +133,8 @@ export function ExploreStepDrawer({
     setResultFormOpen(false);
     setConfirmDelete(false);
     setLightbox(null);
+    setSelectedRevisionId(null);
+    setNotice("");
     void loadContext(stepId);
   }, [stepId, loadContext]);
 
@@ -231,16 +239,67 @@ export function ExploreStepDrawer({
           feasibilityReason: quickReason || null,
           evidence: quickEvidence || null,
           status: "done",
+          append: quickAppendMode,
         }),
       });
       setResultFormOpen(false);
       setQuickResult("");
+      setQuickAppendMode(false);
       setQuickReason("");
       setQuickEvidence("");
       await loadContext(stepId);
       onChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "录入结论失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createTaskFromStep() {
+    if (!step) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiFetch("/api/tasks", {
+        method: "POST",
+        body: JSON.stringify({
+          title: step.title,
+          kind: "task",
+          status: "todo",
+          priority: "medium",
+          progress: 0,
+          entityType: "steps",
+          entityId: step.id,
+          notes: step.goal ?? null,
+        }),
+      });
+      setNotice("已创建关联任务并加入任务中心");
+      window.setTimeout(() => setNotice(""), 2400);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "创建任务失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restoreStepRev(revisionId: string) {
+    if (!stepId) return;
+    if (!confirm("确定回滚到此版本？当前内容会先自动保存为一个新版本。")) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiFetch(`/api/explore/steps/${stepId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ restoreRevisionId: revisionId }),
+      });
+      setSelectedRevisionId(null);
+      await loadContext(stepId);
+      onChanged();
+      setNotice("已回滚到所选历史版本");
+      window.setTimeout(() => setNotice(""), 2400);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "版本回滚失败");
     } finally {
       setBusy(false);
     }
@@ -383,6 +442,9 @@ export function ExploreStepDrawer({
             <div className="explore-drawer-top-actions">
               {step && !editing && (
                 <>
+                  <button type="button" className="icon-button" title="转为待办任务" aria-label="转为待办任务" disabled={busy} onClick={() => void createTaskFromStep()}>
+                    <ListTodo size={17} />
+                  </button>
                   <button type="button" className="icon-button" title="在此步下新增子步骤" onClick={() => onAddChild(step)}>
                     <Plus size={17} />
                   </button>
@@ -401,6 +463,7 @@ export function ExploreStepDrawer({
           </header>
 
           {error && <p className="form-error">{error}</p>}
+          {notice && <p className="explore-notice" role="status">{notice}</p>}
 
           {confirmDelete && step && (
             <div className="explore-delete-bar">
@@ -592,7 +655,9 @@ export function ExploreStepDrawer({
                     type="button"
                     className="button secondary explore-mini-btn"
                     onClick={() => {
-                      setQuickResult(step.result ?? "");
+                      const hasExisting = Boolean(step.result?.trim());
+                      setQuickAppendMode(hasExisting);
+                      setQuickResult(hasExisting ? "" : (step.result ?? ""));
                       setQuickFeasibility(step.feasibility === "unknown" ? "high" : step.feasibility);
                       setQuickReason(step.feasibilityReason ?? "");
                       setQuickEvidence(step.evidence ?? "");
@@ -605,8 +670,36 @@ export function ExploreStepDrawer({
 
                 {resultFormOpen && (
                   <form className="explore-quick-result" onSubmit={submitQuickResult}>
+                    {Boolean(step.result?.trim()) && (
+                      <div className="pill-row" role="group" aria-label="结论写入方式">
+                        <button
+                          type="button"
+                          className={`decision-pill ${quickAppendMode ? "active" : ""}`}
+                          onClick={() => {
+                            if (!quickAppendMode) {
+                              setQuickAppendMode(true);
+                              setQuickResult("");
+                            }
+                          }}
+                        >
+                          追加到末尾
+                        </button>
+                        <button
+                          type="button"
+                          className={`decision-pill ${!quickAppendMode ? "active" : ""}`}
+                          onClick={() => {
+                            if (quickAppendMode) {
+                              setQuickAppendMode(false);
+                              setQuickResult(step.result ?? "");
+                            }
+                          }}
+                        >
+                          覆盖现有结论
+                        </button>
+                      </div>
+                    )}
                     <label>
-                      <span>测试结论<b>*</b></span>
+                      <span>{quickAppendMode ? "追加测试结论" : "测试结论"}<b>*</b></span>
                       <textarea rows={4} required value={quickResult} onChange={(e) => setQuickResult(e.target.value)} placeholder="指标对比、仿真现象、误差统计…" />
                     </label>
                     <div className="quick-result-grid">
@@ -791,12 +884,52 @@ export function ExploreStepDrawer({
                 <details className="explore-revisions">
                   <summary>修改历史 ({context.revisions.length})</summary>
                   <ul>
-                    {context.revisions.map((rev) => (
-                      <li key={rev.id}>
-                        <span>{rev.actor === "mcp" ? "MCP / AI" : "网页用户"}</span>
-                        <time>{formatDate(rev.createdAt, true)}</time>
-                      </li>
-                    ))}
+                    {context.revisions.map((rev) => {
+                      const expanded = selectedRevisionId === rev.id;
+                      let snap: Record<string, unknown> | null = null;
+                      if (expanded) {
+                        try {
+                          snap = JSON.parse(rev.snapshot) as Record<string, unknown>;
+                        } catch {
+                          snap = null;
+                        }
+                      }
+                      return (
+                        <li key={rev.id} className="explore-revision-item">
+                          <div className="explore-revision-row">
+                            <span>{rev.actor === "mcp" ? "MCP / AI" : "网页用户"}</span>
+                            <time>{formatDate(rev.createdAt, true)}</time>
+                            <button
+                              type="button"
+                              className="button ghost explore-mini-btn"
+                              onClick={() => setSelectedRevisionId(expanded ? null : rev.id)}
+                            >
+                              <History size={13} />{expanded ? "收起" : "查看"}
+                            </button>
+                          </div>
+                          {expanded && snap && (
+                            <div className="explore-revision-preview">
+                              <p><strong>标题：</strong>{String(snap.title ?? "—")}</p>
+                              <p>
+                                <strong>状态/可行性：</strong>
+                                {stepStatusLabels[(snap.status as StepStatus) ?? "todo"] ?? String(snap.status ?? "—")} · {stepFeasibilityLabels[(snap.feasibility as StepFeasibility) ?? "unknown"] ?? String(snap.feasibility ?? "—")}
+                              </p>
+                              {Boolean(snap.result) && (
+                                <p><strong>结论摘要：</strong>{String(snap.result).slice(0, 180)}</p>
+                              )}
+                              <button
+                                type="button"
+                                className="button secondary explore-mini-btn"
+                                disabled={busy}
+                                onClick={() => void restoreStepRev(rev.id)}
+                              >
+                                <RotateCcw size={13} />回滚到此版本
+                              </button>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 </details>
               )}

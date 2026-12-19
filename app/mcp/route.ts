@@ -1,5 +1,5 @@
 import { createMcpHandler } from "@modelcontextprotocol/server";
-import { authorizeMcpRequest, requiredScopesForMcpRequest } from "@/lib/mcp-auth";
+import { authorizeMcpRequest, mcpAuthStorage, requiredScopesForMcpRequest } from "@/lib/mcp-auth";
 import { buildResearchMcpServer } from "@/lib/mcp-server";
 
 export const runtime = "nodejs";
@@ -11,7 +11,7 @@ async function serve(request: Request) {
   const requiredScopes = await requiredScopesForMcpRequest(request);
   const auth = authorizeMcpRequest(request, requiredScopes);
   if (!auth.ok) return auth.response;
-  return handler.fetch(request);
+  return mcpAuthStorage.run(auth.auth, () => handler.fetch(request));
 }
 
 export const GET = serve;

@@ -1,10 +1,15 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { logActivity } from "@/lib/activity";
+import { getOrCreateMcpPreviewSecret } from "@/lib/app-settings";
 import { getDashboardData } from "@/lib/dashboard-data";
 import { sqlite } from "@/lib/db";
 import { listInboxItems } from "@/lib/inbox-data";
 import { inboxTargetSchema, deleteInboxItem, processInboxItem } from "@/lib/inbox-workflow";
+import { lookupLiteratureMetadata } from "@/lib/literature-lookup";
+import { getCurrentMcpAuth } from "@/lib/mcp-auth";
+import { getPromotionOverview } from "@/lib/promotion";
 import { createQuickCapture } from "@/lib/quick-capture";
 import { getRecordDetailData, listRecordPage } from "@/lib/record-data";
 import { recordTypes } from "@/lib/records";
@@ -13,6 +18,7 @@ import { createRecord, deleteRecord, deleteRecordsBulk, deleteRecordsInTransacti
 import { STEP_DECISIONS, STEP_FEASIBILITIES, STEP_STATUSES, TOPIC_STATUSES } from "@/lib/explore-types";
 import {
   addChildSteps,
+  archiveTopic,
   createStepInputSchema,
   createTopic,
   deleteStep,
@@ -25,11 +31,11 @@ import {
   updateTopic,
 } from "@/lib/services/explore";
 import { decodeBase64Payload, deleteAttachment, getMcpMaxUploadBytes, saveAttachmentBuffer } from "@/lib/services/attachments";
-import { createLink, deleteLink } from "@/lib/services/links";
-import { createTask, deleteTask, deleteTasksBulk, deleteTasksInTransaction, updateTask } from "@/lib/services/tasks";
+import { createLink, deleteLink, entityExists } from "@/lib/services/links";
+import { archiveTask, createTask, deleteTask, deleteTasksBulk, deleteTasksInTransaction, updateTask } from "@/lib/services/tasks";
 import { listTaskItems } from "@/lib/task-data";
 import { taskSchema } from "@/lib/tasks";
-import { nowIso } from "@/lib/utils";
+import { nowIso, optionalDateSchema } from "@/lib/utils";
 import { deleteWeeklyReview, saveWeeklyReview } from "@/lib/weekly-review";
 import { getFocusData, getWeeklyReviewData } from "@/lib/workflow-data";
 import { searchWorkspace } from "@/lib/workspace-search";
@@ -56,9 +62,9 @@ function result(value: unknown) {
 }
 
 function previewSecret() {
-  const secret = process.env.MCP_ACCESS_TOKEN?.trim();
-  if (!secret) throw new Error("MCP_ACCESS_TOKEN is required");
-  return secret;
+  const configured = process.env.MCP_ACCESS_TOKEN?.trim() ?? "";
+  if (configured.length >= 32) return configured;
+  return getOrCreateMcpPreviewSecret();
 }
 
 export function makePreviewToken(operation: string, payload: unknown, exp = Date.now() + PREVIEW_TTL_MS) {
@@ -115,8 +121,9 @@ function executeBulk(operation: string, payload: Record<string, unknown>, cleanu
   }
   if (operation === "delete_tasks") {
     const items = z.array(z.object({ id: z.string().uuid() })).min(1).max(100).parse(payload.items);
-    const deleted = deleteTasksInTransaction(items.map((item) => item.id), "mcp");
-    return { count: deleted.length, deleted };
+    const res = deleteTasksInTransaction(items.map((item) => item.id), "mcp");
+    cleanupFiles.push(...res.deletedFiles);
+    return { count: res.deleted.length, deleted: res.deleted };
   }
   throw new Error("Unsupported bulk operation");
 }
@@ -155,9 +162,13 @@ export function buildResearchMcpServer() {
       nickname: z.string().optional(),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-    _meta: { "openai/profile": true, _meta: { securitySchemes: readSecuritySchemes } },
+    _meta: { "openai/profile": true, securitySchemes: readSecuritySchemes },
   }, async () => {
-    const admin = sqlite.prepare("SELECT id,email FROM admins LIMIT 1").get() as { id: string; email: string } | undefined;
+    const auth = getCurrentMcpAuth();
+    const admin = (auth?.adminId
+      ? sqlite.prepare("SELECT id,email FROM admins WHERE id = ? LIMIT 1").get(auth.adminId)
+      : sqlite.prepare("SELECT id,email FROM admins LIMIT 1").get()
+    ) as { id: string; email: string } | undefined;
     if (!admin) throw new Error("Administrator profile is not configured");
     const settings = Object.fromEntries((sqlite.prepare("SELECT key,value FROM settings WHERE key IN ('displayName','workbenchName')").all() as { key: string; value: string }[]).map((row) => [row.key, row.value]));
     const profile = {
@@ -257,18 +268,19 @@ export function buildResearchMcpServer() {
   }, async ({ projectId }) => result(getResearchContext(projectId)));
 
   server.registerTool("list_tasks", {
-    description: "List active tasks with optional status, parent record, and due-date filters.",
+    description: "List active or archived tasks with optional status, parent record, and due-date filters.",
     inputSchema: {
       status: taskStatusSchema.optional(),
       entityType: z.string().max(30).optional(),
       entityId: z.string().uuid().optional(),
       dueBefore: z.string().optional(),
+      archived: z.boolean().default(false),
       limit: z.number().int().min(1).max(200).default(100),
     },
     annotations: { readOnlyHint: true },
     _meta: { securitySchemes: readSecuritySchemes },
-  }, async ({ status, entityType, entityId, dueBefore, limit }) => {
-    const items = listTaskItems({ status, entityType, entityId, dueBefore, limit });
+  }, async ({ status, entityType, entityId, dueBefore, archived, limit }) => {
+    const items = listTaskItems({ status, entityType, entityId, dueBefore, archived, limit });
     return result({ count: items.length, items });
   });
 
@@ -303,7 +315,7 @@ export function buildResearchMcpServer() {
       title: z.string().trim().min(1).max(300),
       notes: z.string().max(5000).nullable().optional(),
       url: z.string().trim().max(2000).nullable().optional(),
-      dueAt: z.string().trim().max(40).nullable().optional(),
+      dueAt: optionalDateSchema,
       priority: prioritySchema.optional(),
     },
     _meta: { securitySchemes: writeSecuritySchemes },
@@ -632,6 +644,87 @@ export function buildResearchMcpServer() {
     annotations: destructiveAnnotations,
     _meta: { securitySchemes: deleteSecuritySchemes },
   }, async ({ stepId, cascade }) => result(deleteStep(stepId, { cascade }, "mcp")));
+
+  server.registerTool("archive_topic", {
+    description: "Archive or restore a paper exploration topic (non-destructive soft removal from active lists and search index).",
+    inputSchema: {
+      topicId: z.string().uuid(),
+      archived: z.boolean().default(true),
+    },
+    annotations: archiveAnnotations,
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async ({ topicId, archived }) => result({ item: archiveTopic(topicId, archived, "mcp") }));
+
+  server.registerTool("archive_task", {
+    description: "Archive or restore a task or milestone (non-destructive removal from the active task board and search index).",
+    inputSchema: {
+      id: z.string().uuid(),
+      archived: z.boolean().default(true),
+    },
+    annotations: archiveAnnotations,
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async ({ id, archived }) => result({ item: archiveTask(id, archived, "mcp") }));
+
+  server.registerTool("lookup_literature", {
+    description: "Look up academic paper metadata from Crossref (DOI) or arXiv and check for duplicates in the literature library.",
+    inputSchema: {
+      query: z.string().trim().min(3).max(500),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    _meta: { securitySchemes: readSecuritySchemes },
+  }, async ({ query }) => result(await lookupLiteratureMetadata(query)));
+
+  server.registerTool("list_promotions", {
+    description: "List active promotion cycles, weighted completion progress, required gaps, and auto/manual evidence links.",
+    inputSchema: {},
+    annotations: { readOnlyHint: true },
+    _meta: { securitySchemes: readSecuritySchemes },
+  }, async () => result({ items: getPromotionOverview() }));
+
+  server.registerTool("link_promotion_evidence", {
+    description: "Attach an existing record, task, topic, or step as manual evidence for a promotion metric.",
+    inputSchema: {
+      metricId: z.string().uuid(),
+      entityType: attachmentEntityTypeSchema,
+      entityId: z.string().uuid(),
+      note: z.string().max(1000).nullable().optional(),
+    },
+    _meta: { securitySchemes: writeSecuritySchemes },
+  }, async ({ metricId, entityType, entityId, note }) => {
+    const metricExists = Boolean(sqlite.prepare("SELECT 1 FROM promotion_metrics WHERE id = ? AND archived_at IS NULL").get(metricId));
+    if (!metricExists) throw new Error("Promotion metric not found");
+    if (!entityExists(entityType, entityId)) throw new Error("Target evidence entity not found");
+    const id = crypto.randomUUID();
+    const now = nowIso();
+    try {
+      sqlite.transaction(() => {
+        sqlite.prepare("INSERT INTO promotion_evidence_links (id,metric_id,entity_type,entity_id,note,created_at) VALUES (?,?,?,?,?,?)")
+          .run(id, metricId, entityType, entityId, note?.trim() || null, now);
+        logActivity("create", `MCP 关联晋升证据：${entityType}`, "promotion", metricId);
+      })();
+    } catch (error) {
+      if (String(error).includes("UNIQUE")) throw new Error("Evidence link already exists");
+      throw error;
+    }
+    return result({ item: { id, metricId, entityType, entityId, note: note?.trim() || null, createdAt: now } });
+  });
+
+  server.registerTool("delete_promotion_evidence", {
+    description: "Permanently remove one manual promotion evidence link.",
+    inputSchema: {
+      id: z.string().uuid(),
+    },
+    annotations: destructiveAnnotations,
+    _meta: { securitySchemes: deleteSecuritySchemes },
+  }, async ({ id }) => {
+    const row = sqlite.prepare("SELECT id, metric_id FROM promotion_evidence_links WHERE id = ?").get(id) as { id: string; metric_id: string } | undefined;
+    if (!row) throw new Error("Promotion evidence link not found");
+    sqlite.transaction(() => {
+      sqlite.prepare("DELETE FROM promotion_evidence_links WHERE id = ?").run(id);
+      logActivity("delete", "MCP 删除晋升证据关联", "promotion", row.metric_id);
+    })();
+    return result({ ok: true, id: row.id });
+  });
 
   return server;
 }

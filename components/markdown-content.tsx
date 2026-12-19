@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useRef } from "react";
 import katex from "katex";
-import { parseMarkdown, type BlockNode, type InlineNode } from "@/lib/markdown";
+import { parseMarkdown, type BlockNode, type InlineNode, type ListBlockData } from "@/lib/markdown";
 
 function MathFormula({ tex, displayMode }: { tex: string; displayMode: boolean }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -62,8 +62,35 @@ function renderInlines(nodes: InlineNode[], keyPrefix: string) {
             {renderInlines(node.children, key)}
           </a>
         );
+      case "image":
+        return (
+          <img
+            key={key}
+            className="md-inline-image"
+            src={node.src}
+            alt={node.alt}
+            loading="lazy"
+          />
+        );
     }
   });
+}
+
+function renderList(list: ListBlockData, keyPrefix: string) {
+  const ListTag = list.ordered ? "ol" : "ul";
+  return (
+    <ListTag key={keyPrefix} className={list.items.some((item) => item.checked !== undefined) ? "md-task-list" : undefined}>
+      {list.items.map((item, idx) => (
+        <li key={`${keyPrefix}-li-${idx}`} className={item.checked !== undefined ? "md-task-item" : undefined}>
+          {item.checked !== undefined && (
+            <input type="checkbox" checked={item.checked} readOnly aria-label={item.checked ? "已完成" : "未完成"} />
+          )}
+          <span>{renderInlines(item.children, `${keyPrefix}-li-${idx}`)}</span>
+          {item.sublist && renderList(item.sublist, `${keyPrefix}-li-${idx}-sub`)}
+        </li>
+      ))}
+    </ListTag>
+  );
 }
 
 function renderBlock(block: BlockNode, keyPrefix: string) {
@@ -73,7 +100,9 @@ function renderBlock(block: BlockNode, keyPrefix: string) {
       if (block.level === 1) return <h1 key={keyPrefix}>{children}</h1>;
       if (block.level === 2) return <h2 key={keyPrefix}>{children}</h2>;
       if (block.level === 3) return <h3 key={keyPrefix}>{children}</h3>;
-      return <h4 key={keyPrefix}>{children}</h4>;
+      if (block.level === 4) return <h4 key={keyPrefix}>{children}</h4>;
+      if (block.level === 5) return <h5 key={keyPrefix}>{children}</h5>;
+      return <h6 key={keyPrefix}>{children}</h6>;
     }
     case "code":
       return (
@@ -114,21 +143,8 @@ function renderBlock(block: BlockNode, keyPrefix: string) {
           </table>
         </div>
       );
-    case "list": {
-      const ListTag = block.ordered ? "ol" : "ul";
-      return (
-        <ListTag key={keyPrefix} className={block.items.some((item) => item.checked !== undefined) ? "md-task-list" : undefined}>
-          {block.items.map((item, idx) => (
-            <li key={`${keyPrefix}-li-${idx}`} className={item.checked !== undefined ? "md-task-item" : undefined}>
-              {item.checked !== undefined && (
-                <input type="checkbox" checked={item.checked} readOnly aria-label={item.checked ? "已完成" : "未完成"} />
-              )}
-              <span>{renderInlines(item.children, `${keyPrefix}-li-${idx}`)}</span>
-            </li>
-          ))}
-        </ListTag>
-      );
-    }
+    case "list":
+      return renderList(block, keyPrefix);
     case "paragraph":
       return <p key={keyPrefix}>{renderInlines(block.children, keyPrefix)}</p>;
   }
